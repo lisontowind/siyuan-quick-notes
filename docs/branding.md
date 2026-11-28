@@ -18,6 +18,8 @@
 
 ## 功能说明配图
 
+2026-11-18：中英文 README 的全部 14 张图片（含题头）改用固定完整提交 SHA 的 jsDelivr GitHub 分发地址。保留已有配图对应的提交；中文题头引用 0.1.33 发布提交中的 `preview.png`。安装包校验同步检查 CDN 地址格式和本地源图存在，说明图仍不打入插件包。
+
 2026-10-20：0.1.28 重做中英文六组操作图（各 1800×1140）：便签与工具栏、图片、保存位置、独立列表、整理便签、其他设备草稿。所有窗口、设置、列表与对话框均来自当前 `dist/` 的真实本地化页面，使用隔离的模拟通信提供确定的样例数据；不连接或修改思源工作空间。各图已检查文字、操作位置及控件布局。英文题头 `00-header.png` 沿用已有素材。
 
 当前生成入口为 `node --preserve-symlinks scripts/render-docs.mjs` 和 `node --preserve-symlinks scripts/render-docs.mjs --lang=en`，在构建后执行；此处 `--preserve-symlinks` 用于兼容本机捆绑依赖。可设置 `DOCS_PLAYWRIGHT`、`DOCS_CHROMIUM` 与 `DOCS_SHARP` 指定离线依赖，图像仍按 quality 85 的 PNG 调色板参数优化。`scripts/docs-en.mjs` 保存中英文图解文案，截图脚本检查页面错误及右侧文字高度。当前说明图采用固定提交链接，图片不打入插件包。以下为此前版本的制图记录。
@@ -26,7 +28,7 @@
 
 英文图生成命令为 `node scripts/render-docs.mjs --lang=en`，先构建当前窗口代码。沿用下述 `DOCS_PLAYWRIGHT`、`DOCS_CHROMIUM` 环境变量；可选 `DOCS_SHARP` 指向 Sharp 模块，启用 PNG 调色板优化（quality 85、dither 0、compressionLevel 9、effort 10）。四张操作图为 1680×915，题头图为 1200×480。安装包校验检查中英文 README 中说明图使用固定提交链接、对应本地源图存在，并禁止 `docs/images/` 下的图片进入安装包。无需新增插件构建或运行依赖。
 
-说明图源文件为 `docs/images/01-window.png`、`02-images.png`、`03-storage.png`、`04-recovery.png`，分别说明便签操作、图片插入、保存位置和最近记录与草稿恢复。README 通过固定到完整提交 SHA 的 `https://raw.githubusercontent.com/lisontowind/siyuan-quick-notes/<commit>/docs/images/<name>.png` 公开链接加载这些图片，避免后续修改主分支时改变已发布版本的配图。源图保留在仓库中，构建时排除整个 `docs/images/` 目录；根目录的集市图标与预览图仍打包。
+说明图源文件为 `docs/images/01-window.png`、`02-images.png`、`03-storage.png`、`04-recovery.png`，分别说明便签操作、图片插入、保存位置和最近记录与草稿恢复。README 通过固定到完整提交 SHA 的 `https://cdn.jsdelivr.net/gh/lisontowind/siyuan-quick-notes@<commit>/docs/images/<name>.png` 公开链接加载这些图片，避免后续修改主分支时改变已发布版本的配图。源图保留在仓库中，构建时排除整个 `docs/images/` 目录；根目录的集市图标与预览图仍打包。
 
 便签与图片预览使用构建后的 `window.html`、`window.js`、`window.css` 离线渲染，通过演示频道提供样例正文与保存状态，不连接思源工作空间。示例图片为现有插件图标。设置和最近记录为明确标注的关键项示意。图片尺寸为 1680×915，中文文字与实际界面一起渲染。
 

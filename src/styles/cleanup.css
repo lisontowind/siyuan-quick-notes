@@ -30,3 +30,6 @@
 .draft-version-actions { display:flex; flex:none; flex-wrap:wrap; gap:6px; justify-content:flex-end; margin-top:8px; }
 .draft-version-actions button { padding:6px 8px; border:1px solid var(--line,var(--b3-border-color,#ddd)); background:inherit; color:inherit; font:inherit; cursor:pointer; border-radius:4px; }
 .draft-version-actions button:disabled { opacity:.5; cursor:default; }
+.draft-trash-row { align-items:center; justify-content:space-between; }
+.draft-trash-row button { flex:none; max-width:50%; min-height:32px; padding:5px 8px; border:1px solid var(--line,var(--b3-border-color,#ddd)); border-radius:5px; background:inherit; color:inherit; cursor:pointer; font:inherit; overflow-wrap:anywhere; }
+.draft-trash-row button:disabled { opacity:.5; cursor:default; }

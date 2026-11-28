@@ -1,6 +1,6 @@
 #title-display { min-width:0; }
 #settings[aria-pressed=true] { color:var(--accent); background:var(--selection); }
-#notes-panel, #settings-panel, #cleanup-panel, #drafts-panel { display:flex; flex:1; min-height:0; flex-direction:column; }
+#notes-panel, #settings-panel, #cleanup-panel, #drafts-panel, #trash-panel { display:flex; flex:1; min-height:0; flex-direction:column; }
 .settings-form { display:flex; flex-direction:column; flex:1; min-height:0; }
 .settings-body { flex:1; min-height:0; overflow:auto; padding:8px 14px; }
 .settings-fields { padding:0; margin:0; border:0; min-width:0; }

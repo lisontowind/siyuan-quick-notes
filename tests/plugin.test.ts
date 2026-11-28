@@ -24,7 +24,7 @@ import { openTab, openWindow } from 'siyuan';
 import { AutoSaveService } from '../src/services/autosave';
 import { NoteRepository } from '../src/services/repository';
 import { defaults } from '../src/core/settings';
-import { createNote } from '../src/core/identity';
+import { createNote, noteReference } from '../src/core/identity';
 import { FakeKernel } from './fake-kernel';
 import { SharedDraftStore } from '../src/platform/shared-drafts';
 import { SharedNoteStore } from '../src/platform/shared-notes';
@@ -32,7 +32,10 @@ import { LocalDraftStore } from '../src/platform/drafts';
 import type { Draft, DraftStore } from '../src/types';
 
 class Element {
-  type = ''; value = ''; checked = false; textContent = ''; className = ''; children: any[] = []; onclick?: () => void;
+  type = ''; value = ''; checked = false; className = ''; children: any[] = []; onclick?: () => void;
+  private text = '';
+  get textContent() { return this.text; }
+  set textContent(value: string) { this.text = value; this.children = []; }
   dataset: Record<string, string> = {}; classList = { add() {} }; listeners = new Map<string, () => void>();
   setAttribute() {} append(...children: any[]) { this.children.push(...children); } add() {}
   before(..._children: any[]) {}
@@ -42,6 +45,7 @@ class Element {
 class Input extends Element {}
 class MemoryDrafts implements DraftStore {
   async write(_draft: Draft) {} async remove(_id: string) {} async list() { return []; }
+  async read(_id: string): Promise<Draft | undefined> { return undefined; }
 }
 beforeEach(() => {
   host.panels.length = 0; host.dialogs.length = 0; host.showMessage.mockClear();
@@ -134,7 +138,7 @@ describe('plugin settings and stored history integration', () => {
   it('restores a deleted original from the list using the full plugin copy after all editors closed', async () => {
     const { plugin, api } = setup(), note = { ...createNote(), text: 'full local copy\n\nnot just summary', revision: 1 };
     const values = new Map<string, Draft>([[note.id, { note }]]), backups = new Map<string, Draft>();
-    plugin.drafts = { list: async () => [...values.values()], write: async (draft: Draft) => { values.set(draft.note.id, structuredClone(draft)); },
+    plugin.drafts = { read: async (id: string) => values.get(id), write: async (draft: Draft) => { values.set(draft.note.id, structuredClone(draft)); },
       remove: async (id: string) => { values.delete(id); }, backup: async (draft: Draft) => { backups.set(draft.note.id, structuredClone(draft)); }, readBackup: async (id: string) => backups.get(id) };
     plugin.saveData.mockResolvedValue({ code: 0 });
     await plugin.siYuanRecent(note.id); expect(values.size).toBe(0); expect(backups.size).toBe(1);
@@ -145,7 +149,7 @@ describe('plugin settings and stored history integration', () => {
   });
   it('does not recover from a summary when an old saved note has no local body copy', async () => {
     const { plugin } = setup(), item = { ...createNote(), docId: '20261010000000-doc0001', siyuanSaved: true, summary: 'only summary' };
-    plugin.drafts = { list: async () => [] }; plugin.historyValue = [item]; plugin.chooseMissingSource = vi.fn().mockResolvedValue('restore');
+    plugin.drafts = new MemoryDrafts(); plugin.historyValue = [item]; plugin.chooseMissingSource = vi.fn().mockResolvedValue('restore');
     await expect(plugin.siYuanRecent(item.id)).rejects.toThrow('没有可用的插件正文副本');
   });
   it('removes blank fallback notes on close without creating a document', async () => {
@@ -161,10 +165,12 @@ describe('plugin settings and stored history integration', () => {
   it('saves a closed plugin note from the list without opening an editor and opens SiYuan only on the next click', async () => {
     const { plugin, api } = setup(), note = { ...createNote(), text: 'closed plugin content', revision: 1 };
     const values = new Map<string, Draft>([[note.id, { note }]]);
-    plugin.drafts = { list: async () => [...values.values()], write: async (draft: Draft) => { values.set(draft.note.id, structuredClone(draft)); }, remove: async (id: string) => { values.delete(id); } };
+    const read = vi.fn(async (id: string) => values.get(id)), list = vi.fn(async () => [...values.values()]);
+    plugin.drafts = { read, list, write: async (draft: Draft) => { values.set(draft.note.id, structuredClone(draft)); }, remove: async (id: string) => { values.delete(id); } };
     plugin.saveData.mockResolvedValue({ code: 0 }); vi.mocked(openTab).mockClear();
     plugin.manager = { windows: new Map(), open: vi.fn() };
     await plugin.siYuanRecent(note.id);
+    expect(read.mock.calls).toEqual([[note.id]]); expect(list).not.toHaveBeenCalled();
     expect(plugin.manager.open).not.toHaveBeenCalled(); expect(openTab).not.toHaveBeenCalled();
     expect(api.blocks.get(note.blockId)?.raw).toContain('closed plugin content'); expect(values.has(note.id)).toBe(false);
     expect(plugin.historyValue[0]).toMatchObject({ id: note.id, siyuanSaved: true });
@@ -174,7 +180,7 @@ describe('plugin settings and stored history integration', () => {
   it('preserves closed plugin notes and a save action after a failed first SiYuan write', async () => {
     const { plugin, api } = setup(), note = { ...createNote(), text: 'retain on failure', revision: 1 };
     const values = new Map<string, Draft>([[note.id, { note }]]);
-    plugin.drafts = { list: async () => [...values.values()], write: async (draft: Draft) => { values.set(draft.note.id, structuredClone(draft)); }, remove: async (id: string) => { values.delete(id); } };
+    plugin.drafts = { read: async (id: string) => values.get(id), write: async (draft: Draft) => { values.set(draft.note.id, structuredClone(draft)); }, remove: async (id: string) => { values.delete(id); } };
     plugin.saveData.mockResolvedValue({ code: 0 }); api.fail = '/api/block/appendBlock';
     await expect(plugin.siYuanRecent(note.id)).rejects.toThrow();
     expect(values.get(note.id)?.note).toMatchObject({ text: note.text, siyuanSaved: false }); expect(plugin.historyValue).toEqual([]);
@@ -448,6 +454,83 @@ describe('plugin settings and stored history integration', () => {
       expect(plugin.drafts.directory).toMatch(/[\\/]data[\\/]storage[\\/]petal[\\/]siyuan-quick-notes[\\/]drafts[\\/][a-f0-9-]+$/);
       await plugin.showRecent(); expect(host.dialogs).toHaveLength(1); expect(host.showMessage).not.toHaveBeenCalled();
     } finally { await fs.rm(directory, { recursive: true, force: true }); }
+  });
+  it('loads healthy history and local drafts with damaged shared files and opens an older search result', async () => {
+    const root = await fs.mkdtemp(path.join(tmpdir(), 'sqn-plugin-')), workspace = path.join(root, 'workspace');
+    const { plugin, api } = setup();
+    const shared = path.join(workspace, 'data', 'storage', 'petal', plugin.name, 'shared'), device = crypto.randomUUID();
+    const registry = new SharedNoteStore(fs, path, shared, device), repo = plugin.repository as NoteRepository;
+    try {
+      const older = { ...createNote(Date.now() - 10000), caption: 'Earlier title', text: 'Earlier body summary', revision: 1 };
+      const newer = { ...createNote(), caption: 'Recent title', text: 'Recent body', revision: 1 };
+      for (const note of [older, newer]) {
+        await repo.save(note, async () => {});
+        await registry.publish({ ...noteReference(note), siyuanSaved: true, summary: note.caption, bodySummary: note.text });
+      }
+      const local = { ...createNote(), text: 'Local draft', revision: 1 };
+      const blocked = { ...createNote(), text: 'Keep this draft', revision: 1 };
+      const damagedSummary = path.join(shared, 'notes', `${crypto.randomUUID()}.${device}.json`);
+      const damagedMarker = path.join(shared, 'deleted', `${blocked.id}.json`);
+      await fs.mkdir(path.dirname(damagedMarker), { recursive: true });
+      await fs.writeFile(damagedSummary, '{broken'); await fs.writeFile(damagedMarker, '{}');
+      plugin.loadData.mockImplementation(async (name: string) => name === 'settings.json' ? { ...plugin.settingsValue, historyLimit: 1 } : undefined);
+      vi.stubGlobal('window', { siyuan: { config: { system: { workspaceDir: workspace } } }, require(name: string) {
+        if (name === 'fs/promises') return fs;
+        if (name === 'path') return path;
+        if (name === 'crypto') return crypto;
+        if (name === 'process') return { platform: 'win32', env: {} };
+        if (name === 'os') return { homedir: () => root };
+        if (name === 'electron') return { ipcRenderer: { removeListener: vi.fn() } };
+        throw new Error('native windows unavailable in test');
+      } });
+      await plugin.onload(); plugin.repository = repo;
+      expect(plugin.historyValue.map((item: any) => item.id)).toEqual([newer.id]);
+      await plugin.drafts.write({ note: local }); await plugin.drafts.write({ note: blocked });
+      await plugin.cleanup.reconcile();
+      await plugin.showRecent();
+      const dialog = host.dialogs.at(-1), list = dialog.element.querySelector('.qn-results'), search = dialog.element.querySelector('input');
+      const previews = () => list.children.map((row: Element) => row.children[0].children[1].textContent);
+      expect(previews()).toEqual(expect.arrayContaining([local.text, blocked.text, newer.text]));
+      expect(previews()).toHaveLength(3);
+      for (const query of ['earlier title', 'earlier body summary']) {
+        search.value = query; search.listeners.get('input')();
+        expect(previews()).toEqual([older.text]);
+      }
+      await plugin.siYuanRecent(older.id);
+      expect(openTab).toHaveBeenCalledWith(expect.objectContaining({ doc: expect.objectContaining({ id: older.docId }) }));
+      search.value = ''; search.listeners.get('input')(); expect(previews()).toHaveLength(3);
+      const service = new AutoSaveService(blocked, repo, plugin.drafts, () => 800, () => {}, () => ({ width: 320, height: 320, pinned: false }));
+      try {
+        await service.edit('Latest local changes', 2, false);
+        const calls = api.calls.length;
+        expect(await service.saveToSiYuan()).toBe(false);
+        expect(api.calls).toHaveLength(calls);
+        expect((await plugin.drafts.read(blocked.id)).note.text).toBe('Latest local changes');
+      } finally { service.dispose(); }
+      await expect(plugin.deleteRecent(blocked, true)).rejects.toThrow('删除记录损坏');
+      const read = vi.spyOn(plugin.drafts, 'read'), listDrafts = vi.spyOn(plugin.drafts, 'list');
+      expect((await plugin.noteForOpen(local)).text).toBe(local.text);
+      expect(await plugin.deleteRecent(local, true)).toBe(true);
+      expect(read.mock.calls).toEqual([[local.id], [local.id]]); expect(listDrafts).not.toHaveBeenCalled();
+      expect(plugin.trash.directory.startsWith(path.join(root, '.siyuan'))).toBe(true);
+      const [trashed] = await plugin.trash.list();
+      expect(trashed.sourceId).toBe(local.id);
+      await plugin.restoreTrash(trashed.sourceId, trashed.id);
+      expect((await plugin.drafts.read(trashed.id)).note.text).toBe(local.text);
+      expect(await plugin.drafts.read(local.id)).toBeUndefined(); expect(await plugin.shared.isDeleted(local.id)).toBe(true);
+      expect(await plugin.trash.list()).toEqual([]);
+      vi.spyOn(plugin.trash, 'keep').mockRejectedValueOnce(new Error('trash disk full'));
+      await expect(plugin.deleteRecent({ ...local, id: trashed.id }, true)).rejects.toThrow('trash disk full');
+      expect(await plugin.shared.isDeleted(trashed.id)).toBe(false);
+      expect((await plugin.drafts.read(trashed.id)).note.text).toBe(local.text);
+      const confirmed = await repo.reload(newer);
+      plugin.fallback(confirmed);
+      expect(await plugin.deleteRecent(confirmed, true)).toBe(true);
+      expect(await plugin.trash.list()).toEqual([]);
+      expect(api.blocks.has(confirmed.blockId)).toBe(true);
+      expect(await fs.readFile(damagedSummary, 'utf8')).toBe('{broken');
+      expect(await fs.readFile(damagedMarker, 'utf8')).toBe('{}');
+    } finally { await plugin.onunload(); await fs.rm(root, { recursive: true, force: true }); }
   });
   it.each(['win32', 'darwin', 'linux'])('only imports Windows legacy drafts on win32 (runtime: %s)', async platform => {
     const directory = await fs.mkdtemp(path.join(tmpdir(), 'sqn-migration-'));

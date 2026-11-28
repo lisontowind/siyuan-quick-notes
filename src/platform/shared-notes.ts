@@ -7,7 +7,11 @@ import type { SharedDraftStore } from './shared-drafts';
 import { writeAtomicJson } from './atomic-json';
 
 const uuid = /^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/;
-export interface SharedNotes { records: HistoryRecord[]; deleted: Set<string> }
+const damagedDeletion = '共享删除记录损坏，请检查同步数据';
+export interface SharedNotes {
+  records: HistoryRecord[]; deleted: Set<string>;
+  damage?: { notes: string[]; deletions: Set<string> };
+}
 // Each device owns its metadata file. Deletion is monotonic and never inferred from
 // history truncation. No draft text, baseline or geometry enters this registry.
 export class SharedNoteStore {
@@ -25,32 +29,53 @@ export class SharedNoteStore {
     await this.fs.mkdir(directory, { recursive: true });
     await writeAtomicJson(this.fs, this.path.join(directory, name), value);
   }
+  private async read(folder: string, file: string): Promise<unknown> {
+    try { return JSON.parse(await this.fs.readFile(this.path.join(this.directory, folder, file), 'utf8')); }
+    catch (error) { if ((error as NodeJS.ErrnoException).code === 'ENOENT') return; throw error; }
+  }
+  async isDeleted(id: string): Promise<boolean> {
+    if (!uuid.test(id)) throw new Error('无效速记标识');
+    const value = await this.read('deleted', `${id}.json`).catch(() => { throw new Error(damagedDeletion); });
+    if (value === undefined) return false;
+    if (!value || typeof value !== 'object' || !('id' in value) || value.id !== id
+      || !('deleted' in value) || value.deleted !== true) throw new Error(damagedDeletion);
+    return true;
+  }
+  async assertWritable(id: string): Promise<void> {
+    if (await this.isDeleted(id)) throw new Error('速记已从插件移除');
+  }
+  private async readNote(file: string, id: string): Promise<HistoryRecord | undefined> {
+    const value = await this.read('notes', file);
+    if (value === undefined) return;
+    const record = parseHistory([value], 1)[0];
+    if (!record || record.id !== id) throw new Error('共享速记记录损坏，请检查同步数据');
+    return record;
+  }
   async load(id?: string): Promise<SharedNotes> {
     if (id !== undefined && !uuid.test(id)) throw new Error('无效速记标识');
-    const deleted = new Set<string>();
+    const deleted = new Set<string>(), damagedDeletions = new Set<string>(), damagedNotes: string[] = [];
     for (const file of id === undefined ? await this.files('deleted') : [`${id}.json`]) {
       const noteId = file.replace(/\.json$/, '');
       if (!file.endsWith('.json') || !uuid.test(noteId)) continue;
-      let value: any;
-      try { value = JSON.parse(await this.fs.readFile(this.path.join(this.directory, 'deleted', file), 'utf8')); }
-      catch (error) { if ((error as NodeJS.ErrnoException).code === 'ENOENT') continue; throw error; }
-      if (value?.id !== noteId || value?.deleted !== true) throw new Error('共享删除记录损坏，请检查同步数据');
-      deleted.add(noteId);
+      try { if (await this.isDeleted(noteId)) deleted.add(noteId); }
+      catch (error) { if (id !== undefined) throw error; damagedDeletions.add(noteId); }
     }
     const records = new Map<string, HistoryRecord>();
     for (const file of (await this.files('notes')).sort()) {
       const parts = file.split('.');
-      if (parts.length !== 3 || parts[2] !== 'json' || !uuid.test(parts[0]) || !uuid.test(parts[1]) || deleted.has(parts[0]) || id !== undefined && parts[0] !== id) continue;
-      let value: unknown;
-      try { value = JSON.parse(await this.fs.readFile(this.path.join(this.directory, 'notes', file), 'utf8')); }
-      catch (error) { if ((error as NodeJS.ErrnoException).code === 'ENOENT') continue; throw error; }
-      const record = parseHistory([value], 1)[0];
-      if (!record || record.id !== parts[0]) throw new Error('共享速记记录损坏，请检查同步数据');
+      const noteId = parts[0];
+      if (parts.length !== 3 || parts[2] !== 'json' || !uuid.test(noteId) || !uuid.test(parts[1]) || deleted.has(noteId)
+        || damagedDeletions.has(noteId) || id !== undefined && noteId !== id) continue;
+      let record: HistoryRecord | undefined;
+      try { record = await this.readNote(file, noteId); }
+      catch (error) { if (id !== undefined) throw error; damagedNotes.push(file); continue; }
+      if (!record) continue;
       const previous = records.get(record.id);
       if (!previous || record.updatedAt > previous.updatedAt
         || record.updatedAt === previous.updatedAt && previous.bodySummary === undefined && record.bodySummary !== undefined) records.set(record.id, record);
     }
-    return { records: [...records.values()].sort((a, b) => b.updatedAt - a.updatedAt || a.id.localeCompare(b.id)), deleted };
+    return { records: [...records.values()].sort((a, b) => b.updatedAt - a.updatedAt || a.id.localeCompare(b.id)), deleted,
+      ...(damagedNotes.length || damagedDeletions.size ? { damage: { notes: damagedNotes, deletions: damagedDeletions } } : {}) };
   }
   async publish(record: HistoryRecord): Promise<void> {
     const safe = parseHistory([record], 1)[0];
@@ -61,12 +86,17 @@ export class SharedNoteStore {
       catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error; }
       const text = JSON.stringify(safe);
       if (this.cached.get(safe.id) === text) return;
-      await this.write('notes', `${safe.id}.${this.device}.json`, safe); this.cached.set(safe.id, text);
+      const file = `${safe.id}.${this.device}.json`;
+      try { await this.readNote(file, safe.id); }
+      catch { return; } // Preserve the damaged file, including during legacy migration.
+      await this.write('notes', file, safe); this.cached.set(safe.id, text);
     });
   }
   async remove(id: string, clock?: Record<string, number>): Promise<void> {
     if (!uuid.test(id)) throw new Error('无效速记标识');
-    await this.queue.run('write', () => this.write('deleted', `${id}.json`, { id, deleted: true }));
+    await this.queue.run('write', async () => {
+      if (!await this.isDeleted(id)) await this.write('deleted', `${id}.json`, { id, deleted: true });
+    });
     if (clock) await this.drafts?.acknowledge(id, clock);
   }
   async compact(id?: string): Promise<void> {

@@ -4,7 +4,7 @@ import './styles/note-colors.css';
 import { calloutTypes, calloutLabels, validCalloutType } from './core/callout';
 import { defaults, parseSettings, validateSettingsDraft } from './core/settings';
 import { parseHistory } from './core/history';
-import { recentItems, noteListDetails } from './core/recent';
+import { recentItems, matchesNoteText, noteListDetails } from './core/recent';
 import { RecentWindowController } from './core/recent-window';
 import { QuickNoteWindowManager, type HistoryRecord } from './core/windows';
 import { createNote, noteLabel, noteSummary, noteReference, migrateNoteTitle, validNoteTitle, isSavedToSiYuan, isEmptyNewNote } from './core/identity';
@@ -13,6 +13,7 @@ import { ElectronAdapter, type NativeWindow } from './platform/desktop';
 import { TrayAdapter } from './platform/tray';
 import { isDesktopPlatform, shortcutLabel, trayIconName, type DesktopPlatform } from './platform/runtime';
 import { LocalDraftStore } from './platform/drafts';
+import { DraftTrash } from './platform/draft-trash';
 import { loadDeviceId, migrateLegacyDrafts } from './platform/draft-location';
 import { MissingSourceError, NoteRepository } from './services/repository';
 import { SiYuanApi } from './services/kernel';
@@ -22,7 +23,7 @@ import { createSettings } from './components/settings';
 import { assertPluginWrite } from './services/plugin-data';
 import { ImageUploadService } from './services/images';
 import { bindImageInputs, readImages } from './window/images';
-import type { MissingSourceChoice, NoteRecord, NoteReference, Settings } from './types';
+import type { Draft, MissingSourceChoice, NoteRecord, NoteReference, Settings } from './types';
 import { hostLocale, translate } from './core/i18n';
 import { SharedNoteStore, type SharedNotes } from './platform/shared-notes';
 import { SharedDraftStore } from './platform/shared-drafts';
@@ -32,6 +33,7 @@ import { CleanupService, type CleanupInputs } from './services/cleanup';
 import { CleanupPanel } from './window/cleanup-panel';
 import { icon } from './window/icons';
 import { DraftVersionsPanel } from './window/draft-versions';
+import { DraftTrashPanel } from './window/draft-trash';
 import type { DraftVersionsData } from './core/recent';
 import './styles/cleanup.css';
 
@@ -39,10 +41,13 @@ const hostRequire = (name: string): any => (window as unknown as { require(name:
 export default class QuickNotesPlugin extends Plugin {
   private settingsValue: Settings = { ...defaults };
   private historyValue: HistoryRecord[] = [];
+  private indexedHistory = new Map<string, HistoryRecord>();
   private manager?: QuickNoteWindowManager;
   private recentWindow?: RecentWindowController;
   private repository?: NoteRepository;
   private drafts?: LocalDraftStore;
+  private trash?: DraftTrash;
+  private trashTimer?: ReturnType<typeof setInterval>;
   private ipc?: any;
   private tray?: TrayAdapter;
   private trayIconPath?: string;
@@ -63,6 +68,8 @@ export default class QuickNotesPlugin extends Plugin {
   private sharedDrafts?: SharedDraftStore;
   private draftVersionViews = new Map<string, { token: string; signature: string; copied?: NoteRecord; selected?: string }>();
   private deleted = new Set<string>();
+  private blocked = new Set<string>();
+  private sharedDamage = '';
   private toolbarLayout = parseToolbarLayout(undefined);
   private sharedRead?: Promise<SharedNotes | undefined>;
   private recentRead?: Promise<CleanupInputs>;
@@ -97,7 +104,15 @@ export default class QuickNotesPlugin extends Plugin {
       if (this.disposed || this.unloading) return;
       if (result.deleted.size !== this.deleted.size || [...result.deleted].some(id => !this.deleted.has(id))) this.cleanupNeeded = true;
       this.deleted = result.deleted;
+      this.blocked = result.damage?.deletions ?? new Set();
+      this.indexedHistory = new Map(result.records.map(item => [item.id, item]));
       this.historyValue.splice(0, this.historyValue.length, ...result.records.slice(0, this.settingsValue.historyLimit));
+      const damage = result.damage ? [...result.damage.notes, ...[...this.blocked].sort()].join('\n') : '';
+      if (damage && damage !== this.sharedDamage) {
+        if (result.damage?.notes.length) this.report(translate('部分共享速记摘要无法读取，原文件已保留。', hostLocale()));
+        if (this.blocked.size) this.report(translate('部分共享删除记录无法读取，相关草稿已保留，暂时无法保存到思源或删除。', hostLocale()));
+      }
+      this.sharedDamage = damage;
       this.manager?.applyDeletions();
       for (const entry of this.fallbackServices.values()) if (this.deleted.has(entry.service.note.id)) entry.service.markRemoved();
       for (const service of this.backgroundServices.values()) if (this.deleted.has(service.note.id)) service.markRemoved();
@@ -108,6 +123,10 @@ export default class QuickNotesPlugin extends Plugin {
       return result;
     })().finally(() => { this.sharedRead = undefined; });
     return this.sharedRead;
+  }
+  private historyItem(id: string): HistoryRecord | undefined {
+    if (this.deleted.has(id) || this.blocked.has(id)) return;
+    return this.historyValue.find(item => item.id === id) ?? this.indexedHistory.get(id);
   }
   private recentInputs(): Promise<CleanupInputs> {
     // Only share reads that are currently in flight. Later refreshes always see
@@ -138,9 +157,10 @@ export default class QuickNotesPlugin extends Plugin {
     });
   }
   private async removeShared(id: string): Promise<void> {
-    const note = this.manager?.windows.get(id)?.service.note ?? [...this.fallbackServices.values()].find(value => value.service.note.id === id)?.service.note
-      ?? (await this.drafts?.list() ?? []).find(value => value.note.id === id)?.note;
-    await this.shared?.remove(id, note?.draftSync?.clock); this.deleted.add(id); this.cleanupNeeded = true;
+    const active = this.manager?.windows.get(id)?.service.note ?? [...this.fallbackServices.values()].find(value => value.service.note.id === id)?.service.note;
+    const draft = active ? { note: active } : await this.drafts?.read(id);
+    if (draft) await this.trash?.keep(draft);
+    await this.shared?.remove(id, draft?.note.draftSync?.clock); this.deleted.add(id); this.cleanupNeeded = true;
   }
   private async saveToolbar(layout: ToolbarLayout): Promise<void> {
     await this.settingsWrites.run('settings', async () => {
@@ -157,7 +177,8 @@ export default class QuickNotesPlugin extends Plugin {
   private report = (text: string): void => { if (!this.disposed) showMessage(text, 7000, 'error'); console.warn('[Quick Notes]', text); };
   private confirmDelete = (): Promise<boolean> => new Promise(resolve => {
     const main = this.remote?.getCurrentWindow?.(); main?.show(); main?.focus();
-    confirm('从插件删除这条速记？', '将清理插件中的草稿、最近记录和窗口记录，并同步移除其他设备的列表记录。已保存到思源的正文保留。尚未保存的本机内容将被删除，此操作不可通过插件撤销。', () => resolve(true), () => resolve(false));
+    const tr = (value: string) => translate(value, hostLocale());
+    confirm(tr('从插件删除这条速记？'), tr('将同步移除各设备的列表记录。已保存到思源的正文保留，未保存的本机草稿可从回收站恢复为新便签，保留 7 天。'), () => resolve(true), () => resolve(false));
   });
   private async writeData(name: string, value: unknown): Promise<void> {
     assertPluginWrite(await this.saveData(name, value));
@@ -204,14 +225,15 @@ export default class QuickNotesPlugin extends Plugin {
     this.toolbarLayout = parseToolbarLayout(await this.loadData('toolbar.json'));
     await this.refreshShared();
     const draftDirectory = path.join(workspace, 'data', 'storage', 'petal', this.name, 'drafts', deviceId);
-    const workspaceKey = nodeCrypto.createHash('sha256').update(workspace.toLowerCase()).digest('hex').slice(0, 24);
+    const workspaceKey = nodeCrypto.createHash('sha256').update(process.platform === 'win32' ? workspace.toLowerCase() : workspace).digest('hex').slice(0, 24);
     const legacyDirectory = process.platform === 'win32' && process.env.LOCALAPPDATA
       ? path.join(process.env.LOCALAPPDATA, 'SiYuanQuickNotes', workspaceKey) : undefined;
     await migrateLegacyDrafts(fs, path, nodeCrypto, draftDirectory, legacyDirectory);
     this.workspaceName = path.basename(workspace);
     this.trayIconPath = path.join(workspace, 'data', 'plugins', this.name, trayIconName(this.platform));
     this.trayLifetimePath = path.join(workspace, 'data', 'plugins', this.name, 'tray-lifetime.cjs');
-    this.drafts = new LocalDraftStore(fs, path, draftDirectory, this.sharedDrafts);
+    this.drafts = new LocalDraftStore(fs, path, draftDirectory, this.sharedDrafts, id => this.shared!.assertWritable(id));
+    this.trash = new DraftTrash(fs, path, path.join(os.homedir(), '.siyuan', 'quick-notes-trash', deviceId, workspaceKey), deviceId, this.drafts, this.shared);
     this.repository = new NoteRepository(new SiYuanApi(), () => this.settingsValue,
       lute ? createMarkdownNormalizer(lute) : undefined);
     this.cleanup = new CleanupService(this.drafts, this.shared, this.repository, () => this.settingsValue, {
@@ -220,7 +242,7 @@ export default class QuickNotesPlugin extends Plugin {
       busy: id => this.siYuanActions.has(id) || this.backgroundServices.has(id) || !!this.manager?.isBusy(id),
       stopped: () => this.disposed || this.unloading,
       removed: id => this.deleted.add(id), forget: id => this.forgetEmptyNote(id), changed: this.changed,
-    });
+    }, this.trash);
     try {
       this.remote = hostRequire('@electron/remote');
       const adapter = new ElectronAdapter(this.remote, this.report);
@@ -236,11 +258,12 @@ export default class QuickNotesPlugin extends Plugin {
         }, (note, parent) => this.chooseMissingSource(note, parent));
       this.recentWindow = new RecentWindowController(adapter, this.drafts, () => this.settingsValue, {
         items: async () => {
-          const { drafts } = await this.recentInputs();
-          return recentItems(this.historyValue, drafts, [
-          ...[...this.manager!.windows.values()].map(entry => entry.service.note),
-          ...[...this.fallbackServices.values()].map(entry => entry.service.note),
-          ]).filter(item => !this.deleted.has(item.id) || item.draft).map(item => ({ ...item, removed: this.deleted.has(item.id) }));
+          const { registry, drafts } = await this.recentInputs();
+          return recentItems(registry.records, drafts, [
+            ...[...this.manager!.windows.values()].map(entry => entry.service.note),
+            ...[...this.fallbackServices.values()].map(entry => entry.service.note),
+          ], this.settingsValue.historyLimit).filter(item => !this.deleted.has(item.id) || item.draft)
+            .map(item => ({ ...item, removed: this.deleted.has(item.id), blocked: this.blocked.has(item.id) }));
         },
         open: async id => {
           if (this.cleanup?.locks.has(id)) throw new Error('整理任务正在处理这条便签，请稍后重试');
@@ -250,21 +273,23 @@ export default class QuickNotesPlugin extends Plugin {
           const fallback = [...this.fallbackServices.values()].find(entry => entry.service.note.id === id);
           if (fallback) { const owner = this.remote.getCurrentWindow(); if (owner.isMinimized()) owner.restore(); owner.show(); owner.focus(); fallback.input.focus(); return; }
           if (this.manager!.windows.size + this.fallbackServices.size >= this.settingsValue.maxWindows) throw new Error('已达到窗口数量上限，请先关闭一个窗口');
-          const draft = (await this.drafts!.list()).find(draft => draft.note.id === id);
-          if (draft) { await this.manager!.reopen(draft.note); return; }
-          const history = this.historyValue.find(item => item.id === id);
+          const draft = await this.drafts!.read(id);
+          if (draft) { await this.manager!.reopen(draft.note, draft); return; }
+          const history = this.historyItem(id);
           if (!history) throw new Error('速记已不在列表中，请刷新后重试');
-          try { await this.manager!.reopen(history); }
+          try { await this.manager!.reopen(history, null); }
           catch (error) { throw new Error(`正文暂不可用，请等待思源同步完成后刷新重试：${message(error)}`); }
         },
         siYuan: id => this.siYuanRecent(id),
         versions: id => this.draftVersions(id),
         chooseVersion: (id, version, token, copy) => this.chooseDraftVersion(id, version, token, copy),
+        trash: () => this.trash!.list(),
+        restoreTrash: (sourceId, id) => this.restoreTrash(sourceId, id),
         delete: async id => {
           const item = this.manager!.windows.get(id)?.service.note
             ?? [...this.fallbackServices.values()].find(entry => entry.service.note.id === id)?.service.note
-            ?? (await this.drafts!.list()).find(draft => draft.note.id === id)?.note
-            ?? this.historyValue.find(item => item.id === id);
+            ?? this.historyItem(id)
+            ?? (await this.drafts!.read(id))?.note;
           if (!item) throw new Error('速记已不在列表中，请刷新后重试');
           if (!await this.deleteRecent(item, true)) throw new Error('删除未完成，请重试');
         },
@@ -311,6 +336,10 @@ export default class QuickNotesPlugin extends Plugin {
       menu.open({ x: event.clientX, y: event.clientY });
     } });
     this.syncTray();
+    if (this.trash && !this.trashTimer) {
+      const pruneTrash = () => { void this.trash!.prune().catch(error => this.report(message(error))); };
+      pruneTrash(); this.trashTimer = setInterval(pruneTrash, 60 * 60 * 1000);
+    }
     await this.manager?.initialize();
     try { await this.cleanup?.reconcile(); this.cleanupNeeded = false; } catch (error) { this.report(message(error)); }
     this.changed();
@@ -424,18 +453,39 @@ export default class QuickNotesPlugin extends Plugin {
     }, value => translate(value, hostLocale()));
     panel.open();
   }
+  private async restoreTrash(sourceId: string, id: string): Promise<void> {
+    if (!this.trash || this.disposed || this.unloading) throw new Error('插件已停用');
+    await this.trash.restore(sourceId, id);
+    this.changed();
+  }
+  private async showTrash(): Promise<void> {
+    if (!this.trash || this.disposed || this.unloading) return;
+    if (this.recentWindow) {
+      try { await this.recentWindow.show('trash'); return; } catch (error) { this.report(message(error)); }
+    }
+    const tr = (value: string) => translate(value, hostLocale());
+    let panel: DraftTrashPanel | undefined;
+    const dialog = this.dialog(tr('本机草稿回收站'), '<div class="qn-versions-host"></div>', false, () => {
+      panel?.close(); void this.showRecent();
+    });
+    panel = new DraftTrashPanel(dialog.element.querySelector('.qn-versions-host')!, {
+      list: () => this.trash!.list(), restore: (sourceId, id) => this.restoreTrash(sourceId, id),
+    }, tr);
+    panel.open();
+  }
   private async showRecentFallback(): Promise<void> {
     try {
-      await this.refreshShared();
+      const history = (await this.refreshShared())?.records ?? this.historyValue;
       const drafts = (await this.drafts?.list() ?? []).filter(draft => !this.deleted.has(draft.note.id) || draft.note.revision > draft.note.savedRevision);
       if (this.disposed || this.unloading) return;
-      const dialog = this.dialog('速记列表', '<div class="qn-list"><div class="qn-list-tools"><input class="b3-text-field qn-search" type="search" aria-label="搜索速记" placeholder="搜索摘要、保存位置或时间"><button class="qn-list-more" aria-haspopup="menu"></button></div><div class="qn-results"></div></div>');
+      const dialog = this.dialog('速记列表', '<div class="qn-list"><div class="qn-list-tools"><input class="b3-text-field qn-search" type="search" aria-label="搜索速记"><button class="qn-list-more" aria-haspopup="menu"></button></div><div class="qn-results"></div></div>');
       const list = dialog.element.querySelector('.qn-results')!;
       const more = dialog.element.querySelector('.qn-list-more') as HTMLButtonElement;
       more.title = translate('更多', hostLocale()); more.setAttribute('aria-label', more.title); more.append(icon('ellipsis'));
       more.onclick = () => {
         const menu = new Menu('quick-notes-list-more');
         menu.addItem({ icon: 'iconHistory', label: translate('其他设备草稿', hostLocale()), click: () => { void this.showDraftVersions(); } });
+        menu.addItem({ icon: 'iconTrashcan', label: translate('本机草稿回收站', hostLocale()), click: () => { dialog.destroy(); void this.showTrash(); } });
         menu.addItem({ icon: 'iconArchive', label: translate('整理便签', hostLocale()), click: () => { void this.showCleanup(); } });
         const rect = more.getBoundingClientRect(); menu.open({ x: rect.right, y: rect.bottom, isLeft: true });
       };
@@ -448,20 +498,20 @@ export default class QuickNotesPlugin extends Plugin {
         overview.append(summary, snooze); list.after(overview);
       }
       const search = dialog.element.querySelector('input')!;
+      search.placeholder = translate('搜索标题、摘要、保存位置或时间', hostLocale());
       const draftIds = new Set(drafts.map(draft => draft.note.id));
       const entries = [...drafts.map(draft => ({ id: draft.note.id, time: draft.note.updatedAt, path: draft.note.target?.path || '',
-        item: draft.note, label: `${(draft.variants?.length ?? 0) > 1 ? '多个版本' : '草稿'} · ${noteLabel(draft.note, 40)}`, open: async () => {
+        item: draft.note, older: false, label: `${(draft.variants?.length ?? 0) > 1 ? '多个版本' : '草稿'} · ${noteLabel(draft.note, 40)}`, open: async () => {
         if (this.deleted.has(draft.note.id)) { await this.showDraftVersions(draft.note.id); return; }
         if (this.manager) await this.manager.reopen(draft.note); else { const note = await this.noteForOpen(draft.note); if (note) this.fallback(note); }
-      } })), ...this.historyValue.filter(item => !draftIds.has(item.id)).map(item => ({ id: item.id, time: item.updatedAt,
-        item, label: item.caption || item.summary || item.target?.path.split('/').pop() || '速记', path: item.target?.path || '', open: async () => {
+      } })), ...history.map((item, index) => ({ id: item.id, time: item.updatedAt,
+        item, older: index >= this.settingsValue.historyLimit, label: item.caption || item.summary || item.target?.path.split('/').pop() || '速记', path: item.target?.path || '', open: async () => {
         if (this.manager) await this.manager.reopen(item); else { const note = await this.noteForOpen(item); if (note) this.fallback(note); }
-      } }))];
-      if (!entries.length) list.textContent = `暂无速记。使用 ${shortcutLabel(this.platform)} 或思源顶栏新建。`;
-      const appendRow = (item: HistoryRecord, label: string, searchable: string, open: () => Promise<void>) => {
-        const row = document.createElement('div'); row.className = 'qn-history-row qn-note-color'; row.dataset.noteKind = validCalloutType(item.calloutType) ? item.calloutType : 'NOTE'; row.dataset.search = [searchable, noteListDetails(item).title, noteListDetails(item).bodySummary].filter(Boolean).join(' ').toLocaleLowerCase();
+      } })).filter(entry => !draftIds.has(entry.id))];
+      const appendRow = (item: HistoryRecord, label: string, details: ReturnType<typeof noteListDetails>, open: () => Promise<void>) => {
+        const row = document.createElement('div'); row.className = 'qn-history-row qn-note-color'; row.dataset.noteKind = validCalloutType(item.calloutType) ? item.calloutType : 'NOTE';
         const button = document.createElement('button'); button.className = 'qn-history-item';
-        const details = noteListDetails(item), heading = document.createElement('strong'), preview = document.createElement('span'), meta = document.createElement('span');
+        const heading = document.createElement('strong'), preview = document.createElement('span'), meta = document.createElement('span');
         heading.className = 'qn-history-title'; heading.textContent = details.title || translate('未命名便签', hostLocale());
         preview.className = 'qn-history-body'; preview.textContent = details.bodySummary === undefined ? translate('正文摘要待更新', hostLocale()) : details.bodySummary || translate('暂无正文', hostLocale());
         meta.className = 'qn-history-meta'; meta.textContent = [draftIds.has(item.id) ? '草稿' : '', new Date(item.updatedAt).toLocaleString(), item.target?.path || item.docPath].filter(Boolean).join(' · ');
@@ -469,13 +519,14 @@ export default class QuickNotesPlugin extends Plugin {
         button.onclick = () => { button.disabled = true; void open().then(() => dialog.destroy()).catch(error => { button.disabled = false; this.report(message(error)); }); };
         const siyuan = document.createElement('button'); siyuan.className = 'b3-button b3-button--outline';
         siyuan.textContent = isSavedToSiYuan(item) ? '在思源中打开' : '保存到思源中';
-        siyuan.disabled = this.deleted.has(item.id);
+        siyuan.disabled = this.deleted.has(item.id) || this.blocked.has(item.id);
         siyuan.onclick = () => {
           siyuan.disabled = true; remove.disabled = true; button.disabled = true;
           void this.siYuanRecent(item.id).then(() => { dialog.destroy(); void this.showRecent(); })
-            .catch(error => this.report(message(error))).finally(() => { siyuan.disabled = this.deleted.has(item.id); remove.disabled = false; button.disabled = false; });
+            .catch(error => this.report(message(error))).finally(() => { siyuan.disabled = this.deleted.has(item.id) || this.blocked.has(item.id); remove.disabled = this.blocked.has(item.id); button.disabled = false; });
         };
         const remove = document.createElement('button'); remove.className = 'qn-delete b3-button b3-button--outline'; remove.textContent = '删除'; remove.setAttribute('aria-label', `删除 ${label.split('\n')[0]}`);
+        remove.disabled = this.blocked.has(item.id);
         remove.onclick = () => {
           remove.disabled = true;
           void this.deleteRecent(item).then(deleted => {
@@ -485,24 +536,30 @@ export default class QuickNotesPlugin extends Plugin {
         const actions = document.createElement('div'); actions.className = 'qn-history-actions'; actions.append(siyuan, remove);
         row.append(button, actions); list.append(row);
       };
-      for (const entry of entries) {
-        const label = `${entry.label}\n${new Date(entry.time).toLocaleString()}${entry.path ? `\n${entry.path}` : ''}`;
-        appendRow(entry.item, label, `${label} ${entry.path}`, entry.open);
-      }
-      if (this.manager?.windows.size) {
-        const title = document.createElement('p'); title.textContent = `当前打开 ${this.manager.windows.size} 个窗口（点击下列项目唤醒）`; list.append(title);
-        for (const [id, entry] of this.manager.windows) {
-          const label = `${noteLabel(entry.service.note, 40)}${entry.service.note.target ? `\n${entry.service.note.target.path}` : ''}`;
-          appendRow(entry.service.note, label, `${label} ${entry.service.note.target?.path || ''}`, async () => { await this.manager?.open(entry.service.note); });
-        }
-      }
-      const empty = document.createElement('p'); empty.textContent = '没有匹配的速记'; empty.hidden = true; list.append(empty);
-      search.addEventListener('input', () => {
+      const render = () => {
+        list.textContent = '';
         const query = search.value.trim().toLocaleLowerCase();
-        const buttons = [...list.querySelectorAll<HTMLElement>('.qn-history-row')];
-        for (const button of buttons) button.hidden = !button.dataset.search?.includes(query);
-        empty.hidden = !query || buttons.some(button => !button.hidden);
-      });
+        for (const entry of entries) {
+          if (entry.older && !query) continue;
+          const details = noteListDetails(entry.item);
+          const label = `${entry.label}\n${new Date(entry.time).toLocaleString()}${entry.path ? `\n${entry.path}` : ''}`;
+          if (query && !matchesNoteText(query, details.title, entry.label, details.bodySummary)
+            && (entry.older || !label.toLocaleLowerCase().includes(query))) continue;
+          appendRow(entry.item, label, details, entry.open);
+        }
+        let openCount = 0;
+        for (const entry of this.manager?.windows.values() ?? []) {
+          const label = `${noteLabel(entry.service.note, 40)}${entry.service.note.target ? `\n${entry.service.note.target.path}` : ''}`;
+          const details = noteListDetails(entry.service.note);
+          if (query && !matchesNoteText(query, details.title, label, details.bodySummary)) continue;
+          if (!openCount++) {
+            const title = document.createElement('p'); title.textContent = `当前打开 ${this.manager!.windows.size} 个窗口（点击下列项目唤醒）`; list.append(title);
+          }
+          appendRow(entry.service.note, label, details, async () => { await this.manager?.open(entry.service.note); });
+        }
+        if (!list.children.length) list.textContent = query ? '没有匹配的速记' : `暂无速记。使用 ${shortcutLabel(this.platform)} 或思源顶栏新建。`;
+      };
+      search.addEventListener('input', render); render();
     } catch (error) { this.report(message(error)); }
   }
   private async chooseMissingSource(note: NoteReference, parent?: NativeWindow): Promise<MissingSourceChoice> {
@@ -529,7 +586,7 @@ export default class QuickNotesPlugin extends Plugin {
   private async draftChoices(id?: string): Promise<DraftVersion[]> {
     if (!id) return this.drafts!.listOtherDevices();
     // Only removed local notes use this path, for recovery as a new note.
-    const draft = (await this.drafts!.list()).find(value => value.note.id === id);
+    const draft = await this.drafts!.read(id);
     if (!draft || !this.deleted.has(id)) throw new Error('草稿版本已变化，请刷新后重试');
     return [{ version: 'local', device: this.sharedDrafts?.device ?? '', note: draft.note }];
   }
@@ -573,9 +630,9 @@ export default class QuickNotesPlugin extends Plugin {
     }, value => translate(value, hostLocale()), () => dialog.destroy());
     await panel.show(id);
   }
-  private async noteForOpen(item: HistoryRecord): Promise<NoteRecord | undefined> {
+  private async noteForOpen(item: HistoryRecord, draftSnapshot?: Draft | null): Promise<NoteRecord | undefined> {
     if (this.cleanup?.locks.has(item.id)) throw new Error('整理任务正在处理这条便签，请稍后重试');
-    const draft = (await this.drafts!.list()).find(value => value.note.id === item.id);
+    const draft = draftSnapshot === undefined ? await this.drafts!.read(item.id) : draftSnapshot;
     if ((draft?.variants?.length ?? 0) > 1) throw new Error('草稿存在多个版本，请从速记列表选择版本或另存');
     if (draft && !isSavedToSiYuan(draft.note)) return draft.note;
     try {
@@ -608,15 +665,16 @@ export default class QuickNotesPlugin extends Plugin {
     if (this.siYuanActions.has(id)) throw new Error('正在保存到思源，请稍后重试');
     this.siYuanActions.add(id);
     try {
-      if (((await this.drafts!.list()).find(value => value.note.id === id)?.variants?.length ?? 0) > 1) throw new Error('草稿存在多个版本，请从速记列表选择版本或另存');
+      const draft = await this.drafts!.read(id);
+      if ((draft?.variants?.length ?? 0) > 1) throw new Error('草稿存在多个版本，请从速记列表选择版本或另存');
       if (this.deleted.has(id)) throw new Error('速记已从插件移除');
+      if (this.blocked.has(id)) await this.shared?.assertWritable(id);
       if (this.manager?.windows.has(id)) { await this.manager.siYuan(id); return; }
       const fallback = [...this.fallbackServices.values()].find(entry => entry.service.note.id === id);
       if (fallback) { await fallback.siYuan(); return; }
-      const draft = (await this.drafts!.list()).find(value => value.note.id === id);
-      const item = draft?.note ?? this.historyValue.find(value => value.id === id);
+      const item = draft?.note ?? this.historyItem(id);
       if (!item) throw new Error('速记已不在列表中，请刷新后重试');
-      const note = await this.noteForOpen(item);
+      const note = await this.noteForOpen(item, draft ?? null);
       if (!note) return;
       let docId: string | undefined;
       let linked = false;
@@ -647,7 +705,7 @@ export default class QuickNotesPlugin extends Plugin {
     if (active) {
       const [dialog, entry] = active; entry.service.pause(); entry.input.readOnly = true;
       try {
-        await entry.service.edit(entry.input.value, entry.service.note.revision + 1, false);
+        if (entry.input.value !== entry.service.note.text) await entry.service.edit(entry.input.value, entry.service.note.revision + 1, false);
         if (!await entry.service.closeToDraft()) throw new Error('最新草稿未确认落盘，请保留窗口内容');
         await this.removeShared(item.id);
         entry.service.markRemoved();
@@ -815,6 +873,7 @@ export default class QuickNotesPlugin extends Plugin {
   async onunload(): Promise<void> {
     this.unloading = true;
     clearTimeout(this.reminderTimer); this.reminderTimer = undefined;
+    clearInterval(this.trashTimer); this.trashTimer = undefined;
     const cleanupShutdown = this.cleanup?.stop();
     this.tray?.stop();
     this.ipc?.removeListener('siyuan-hotkey', this.shortcutListener);

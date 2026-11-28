@@ -33,6 +33,19 @@ describe('cross-device registry', () => {
     await expect(a.load(note.id)).rejects.toThrow();
     expect(await fs.readFile(path.join(directory, 'notes', file), 'utf8')).toBe('{broken');
   });
+  it('isolates a damaged summary and preserves it during migration and subsequent publishes', async () => {
+    const { a, b, directory } = await setup(), damaged = record('damaged'), healthy = record('healthy');
+    await a.publish(damaged);
+    const file = (await fs.readdir(path.join(directory, 'notes')))[0];
+    const damagedPath = path.join(directory, 'notes', file);
+    await fs.writeFile(damagedPath, '{broken');
+    await a.migrate([{ ...damaged, summary: 'from old history' }, healthy]);
+    await a.publish({ ...damaged, summary: 'from editor' });
+    expect(await a.load()).toMatchObject({ records: [healthy], damage: { notes: [file] } });
+    expect(await fs.readFile(damagedPath, 'utf8')).toBe('{broken');
+    await b.publish({ ...damaged, summary: 'valid copy' });
+    expect((await a.load()).records.find(note => note.id === damaged.id)?.summary).toBe('valid copy');
+  });
   it('merges independently created notes and later metadata without publishing draft text or geometry', async () => {
     const { a, b, directory } = await setup(), first = record('A'), second = record('B');
     await Promise.all([a.publish({ ...first, text: 'private draft', baseline: 'private baseline' } as any), b.publish(second)]);
@@ -64,9 +77,18 @@ describe('cross-device registry', () => {
     await a.publish(first); expect((await b.load()).records).toHaveLength(2);
   });
   it('fails closed on damaged deletion records and rejects path-like IDs', async () => {
-    const { a, directory } = await setup(), item = record('note'); await a.remove(item.id);
-    await fs.writeFile(path.join(directory, 'deleted', `${item.id}.json`), '{}');
-    await expect(a.load()).rejects.toThrow('删除记录损坏'); await expect(a.remove('../other')).rejects.toThrow();
+    const { a, directory } = await setup(), item = record('note'), healthy = record('healthy');
+    await a.publish(item); await a.publish(healthy); await a.remove(item.id);
+    const marker = path.join(directory, 'deleted', `${item.id}.json`);
+    await fs.writeFile(marker, '{}');
+    expect(await a.load()).toEqual({ records: [healthy], deleted: new Set(), damage: { notes: [], deletions: new Set([item.id]) } });
+    await expect(a.load(item.id)).rejects.toThrow('删除记录损坏');
+    await expect(a.assertWritable(item.id)).rejects.toThrow('删除记录损坏');
+    await expect(a.remove(item.id)).rejects.toThrow('删除记录损坏');
+    await expect(a.remove('../other')).rejects.toThrow();
+    await a.compact();
+    expect(await fs.readFile(marker, 'utf8')).toBe('{}');
+    expect((await fs.readdir(path.join(directory, 'notes'))).some(file => file.startsWith(item.id))).toBe(true);
   });
   it('handles delayed two-device transfers without rewriting imported metadata', async () => {
     const one = await setup(), two = await setup(), item = record('A');

@@ -1,4 +1,4 @@
-import type { Draft, DraftVersion, DraftStore, NoteReference, WindowRecoveryState } from '../types';
+import type { Draft, DraftVersion, DraftStore, NoteRecord, NoteReference, WindowRecoveryState } from '../types';
 import type * as Fs from 'node:fs/promises';
 import type * as Path from 'node:path';
 import { validCalloutType } from '../core/callout';
@@ -48,7 +48,8 @@ export function validDraft(value: unknown): value is Draft {
 export class LocalDraftStore implements DraftStore {
   private queue = new SerialQueue();
   readonly warnings: string[] = [];
-  constructor(private fs: typeof Fs, private path: typeof Path, readonly directory: string, readonly shared?: SharedDraftStore) {}
+  constructor(private fs: typeof Fs, private path: typeof Path, readonly directory: string, readonly shared?: SharedDraftStore,
+    private checkSharedDeletion?: (id: string) => Promise<void>) {}
   async loadRecentGeometry(): Promise<import('../types').Geometry | undefined> {
     try {
       const value: unknown = JSON.parse(await this.fs.readFile(this.path.join(this.directory, 'recent-window.json'), 'utf8'));
@@ -98,6 +99,7 @@ export class LocalDraftStore implements DraftStore {
     // Each device owns its recovery files. Foreign drafts are read-only sources.
     await this.writeLocal({ note: draft.note, geometry: draft.geometry });
   }
+  async assertWritable(note: NoteRecord): Promise<void> { await this.checkSharedDeletion?.(note.id); }
   async read(id: string): Promise<Draft | undefined> {
     try {
       const value: unknown = JSON.parse(await this.fs.readFile(this.file(id), 'utf8'));

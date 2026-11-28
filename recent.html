@@ -17,14 +17,16 @@
   <nav id="actions" role="menu" aria-label="更多" hidden>
     <button id="other-devices" role="menuitem" disabled>其他设备草稿</button>
     <button id="organize" role="menuitem" disabled>整理便签</button>
+    <button id="draft-trash" role="menuitem" disabled>本机草稿回收站</button>
   </nav>
   <section id="notes-panel" aria-label="速记列表">
-    <div class="recent-search"><input id="search" type="search" aria-label="搜索速记" placeholder="搜索摘要、保存位置或时间"><button id="refresh">刷新</button></div>
+    <div class="recent-search"><input id="search" type="search" aria-label="搜索速记" placeholder="搜索标题、摘要、保存位置或时间"><button id="refresh">刷新</button></div>
     <main id="results" aria-label="速记列表"></main>
   </section>
   <section id="settings-panel" aria-label="设置" hidden></section>
   <section id="cleanup-panel" aria-label="整理便签" hidden></section>
   <section id="drafts-panel" aria-label="其他设备草稿" hidden></section>
+  <section id="trash-panel" aria-label="本机草稿回收站" hidden></section>
   <footer id="recent-footer">
     <div class="recent-footer-row"><span id="cleanup-summary"></span><button id="cleanup-snooze" hidden disabled>7 天后再提醒</button></div>
     <div id="recent-status" role="status">连接中…</div>

@@ -364,10 +364,10 @@ export class QuickNoteWindowManager {
       ...(entry.service.note.docId ? { note: noteReference(entry.service.note) } : {}) };
     await this.drafts.saveWindowState(this.geometries);
   }
-  async reopen(item: HistoryRecord): Promise<void> {
+  async reopen(item: HistoryRecord, draftSnapshot?: Draft | null): Promise<void> {
     if (this.sync?.busy?.(item.id)) throw new Error('整理任务正在处理这条便签，请稍后重试');
     if (this.windows.has(item.id)) { this.focus(item.id); return; }
-    const draft = (await this.drafts.list()).find(d => d.note.id === item.id);
+    const draft = draftSnapshot === undefined ? await this.drafts.read(item.id) : draftSnapshot;
     if ((draft?.variants?.length ?? 0) > 1) throw new Error('草稿存在多个版本，请从速记列表选择版本或另存');
     if (draft && !isSavedToSiYuan(draft.note)) { await this.open(draft.note, draft.geometry); return; }
     if (this.sync?.deleted(item.id)) throw new Error('这条速记已从插件移除，当前内容已保留，可复制或另存为新速记。');

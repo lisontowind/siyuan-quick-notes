@@ -339,6 +339,18 @@ try {
           const finish = () => this.send({ requestId: request.requestId });
           if (window.__holdDraftCopy) window.__finishDraftCopy = finish; else finish(); return;
         }
+        if (request.action === 'trash') {
+          window.__trashItems ??= [{ sourceId: '70000000-0000-0000-0000-000000000001', id: '70000000-0000-0000-0000-000000000002',
+            title: '误删草稿 <script>', summary: '待恢复的本机草稿', expiresAt: Date.now() + 7 * 86400000 }];
+          this.send({ requestId: request.requestId, trash: window.__trashItems }); return;
+        }
+        if (request.action === 'restore-trash') {
+          const item = window.__trashItems.find(value => value.sourceId === request.id && value.id === request.version);
+          if (!item) { this.send({ requestId: request.requestId, error: '回收站草稿已不可用，请刷新后重试' }); return; }
+          window.__trashItems = window.__trashItems.filter(value => value.id !== item.id);
+          items.unshift({ ...item, updatedAt: Date.now(), bodySummary: item.summary, path: '', draft: true, siyuanSaved: false });
+          this.send({ requestId: request.requestId, items }); return;
+        }
         if (request.action === 'cleanup') { this.send({ requestId: request.requestId, cleanup }); return; }
         if (request.action === 'cleanup-start') {
           window.__cleanupProgress = { jobId: 'job', mode: request.mode, running: false, cancelled: false, total: request.selections.length, completed: request.selections.length, succeeded: request.selections.length, skipped: 0, failures: [] };
@@ -457,6 +469,21 @@ try {
   })));
   assert.deepEqual(listControlPositions, noteControlPositions);
   await page.screenshot({ path: resolve(output, 'recent.png') });
+  await page.evaluate(() => {
+    const older = { id: '00000000-0000-0000-0000-000000000090', title: '旧便签标题', bodySummary: '独有的旧便签摘要',
+      summary: '旧便签标题', path: '/旧路径', updatedAt: 1790000000000, older: true, siyuanSaved: true };
+    window.__channel.send({ items: [...window.__items, older] });
+  });
+  assert.equal(await page.locator('.recent-row').count(), 30);
+  await page.locator('#search').fill('旧便签标题');
+  assert.equal(await page.locator('.recent-row').count(), 1);
+  await page.locator('#search').fill('独有的旧便签摘要');
+  assert.equal(await page.locator('.recent-row').count(), 1);
+  await page.locator('.recent-item').click();
+  await page.waitForFunction(() => window.__requests.some(r => r.action === 'open' && r.id.endsWith('90')));
+  await page.locator('#search').fill('');
+  assert.equal(await page.locator('.recent-row').count(), 30);
+  await page.evaluate(() => { window.__requests = window.__requests.filter(r => r.action !== 'open'); });
   await page.locator('#search').fill('测试速记 2'); assert.equal(await page.locator('.recent-row').count(), 11);
   await page.locator('#results').evaluate(element => { element.scrollTop = 120; });
   const scroll = await page.locator('#results').evaluate(element => element.scrollTop);
@@ -557,7 +584,7 @@ try {
   assert.equal(await unsavedRow.locator('input').isChecked(), false);
   await page.getByRole('button', { name: '取消选择', exact: true }).click(); await unsavedRow.locator('input').check();
   await page.getByRole('button', { name: '执行所选操作 (1)', exact: true }).click();
-  assert((await page.locator('.cleanup-confirm').innerText()).includes('将永久丢弃本机未保存内容的条数：1'));
+  assert((await page.locator('.cleanup-confirm').innerText()).includes('将移入本机草稿回收站的条数：1'));
   assert.equal(await page.evaluate(() => document.activeElement.textContent), '取消');
   await page.keyboard.press('Escape');
   assert.equal(await page.evaluate(() => window.__requests.filter(request => request.action === 'cleanup-start').length), 0);
@@ -567,9 +594,9 @@ try {
   await page.waitForFunction(() => window.__requests.some(request => request.action === 'cleanup-start'));
   assert.equal(await page.evaluate(() => window.__requests.find(request => request.action === 'cleanup-start').discard), true);
   await page.waitForTimeout(100);
-  assert((await page.locator('.cleanup-status').innerText()).includes('成功 1'));
+  assert((await page.locator('#cleanup-panel .cleanup-status').innerText()).includes('成功 1'));
   await page.setViewportSize({ width: 320, height: 400 });
-  assert.equal(await page.locator('.cleanup-panel').evaluate(element => element.scrollWidth <= element.clientWidth), true);
+  assert.equal(await page.locator('#cleanup-panel .cleanup-panel').evaluate(element => element.scrollWidth <= element.clientWidth), true);
   assert(await page.getByRole('button', { name: '停止后续处理', exact: true }).evaluate(element => element.getBoundingClientRect().bottom <= innerHeight));
   await page.screenshot({ path: resolve(output, 'cleanup-narrow.png') });
   await page.setViewportSize({ width: 400, height: 560 });
@@ -648,9 +675,23 @@ try {
   await page.waitForTimeout(50);
   assert.equal(await page.locator('#drafts-panel').isVisible(), true);
   await page.locator('#back').click();
+  await page.setViewportSize({ width: 320, height: 400 });
+  await page.locator('#more').click(); await page.getByRole('menuitem', { name: '本机草稿回收站', exact: true }).click();
+  await page.getByRole('button', { name: '恢复为新便签 误删草稿 <script>', exact: true }).waitFor();
+  assert.equal(await page.locator('#notes-panel').isVisible(), false);
+  assert((await page.locator('#trash-panel').innerText()).includes('待恢复的本机草稿'));
+  assert(await page.locator('#trash-panel').evaluate(element => element.scrollWidth <= element.clientWidth));
+  await page.screenshot({ path: resolve(output, 'recent-draft-trash.png') });
+  await page.getByRole('button', { name: '恢复为新便签 误删草稿 <script>', exact: true }).click();
+  await page.getByText('已恢复为新便签，可在速记列表打开。', { exact: true }).waitFor();
+  assert.equal(await page.locator('#trash-panel .draft-trash-row').count(), 0);
+  await page.keyboard.press('Escape');
+  assert.equal(await page.locator('#notes-panel').isVisible(), true);
+  await page.locator('#search').fill('误删草稿');
+  assert.equal(await page.locator('.recent-item').getAttribute('data-id'), '70000000-0000-0000-0000-000000000002');
   await page.goto(`${origin}/plugins/siyuan-quick-notes/recent.html?session=ui&channel=siyuan-quick-notes:recent:ui&lang=en-US`);
   await page.locator('.recent-row').first().waitFor();
-  assert.equal(await page.locator('#search').getAttribute('placeholder'), 'Search summary, path, or time');
+  assert.equal(await page.locator('#search').getAttribute('placeholder'), 'Search title, summary, path, or time');
   assert.equal(await page.locator('#title-display').innerText(), 'Note list');
   assert.equal(await page.locator('.recent-siyuan').nth(2).innerText(), 'Save to SiYuan');
   assert.equal(await page.locator('.recent-siyuan').nth(1).innerText(), 'Open in SiYuan');
@@ -659,6 +700,7 @@ try {
   await page.locator('#more').click();
   assert.equal(await page.getByRole('menuitem', { name: 'Other devices’ drafts', exact: true }).count(), 1);
   assert.equal(await page.getByRole('menuitem', { name: 'Organize notes', exact: true }).count(), 1);
+  assert.equal(await page.getByRole('menuitem', { name: 'Local draft trash', exact: true }).count(), 1);
   await page.screenshot({ path: resolve(output, 'recent-more-english.png') }); await page.keyboard.press('Escape');
   await page.getByRole('button', { name: 'Settings', exact: true }).click(); await page.locator('#setting-directory').waitFor();
   assert.equal(await page.getByRole('button', { name: 'Save settings', exact: true }).count(), 1);

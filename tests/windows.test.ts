@@ -122,7 +122,8 @@ function harness(settings: Settings = { ...defaults, debounceMs: 10000 }, initia
   const backups = new Map<string, Draft>();
   let geometries: Record<string, WindowRecoveryState> = Object.fromEntries(initialDrafts.filter(draft => draft.geometry).map(draft => [draft.note.id, draft.geometry!]));
   const writes = vi.fn(async (draft: Draft) => { values.set(draft.note.id, structuredClone(draft)); });
-  const drafts = { write: writes, remove: vi.fn(async (id: string) => { values.delete(id); }), list: async () => [...values.values()],
+  const drafts = { write: writes, remove: vi.fn(async (id: string) => { values.delete(id); }),
+    read: vi.fn(async (id: string) => values.get(id)), list: vi.fn(async () => [...values.values()]),
     backup: vi.fn(async (draft: Draft) => { backups.set(draft.note.id, structuredClone(draft)); }),
     readBackup: async (id: string) => backups.get(id), removeBackup: vi.fn(async (id: string) => { backups.delete(id); }),
     loadWindowState: async () => structuredClone(geometries), saveWindowState: vi.fn(async (value: Record<string, WindowRecoveryState>) => { geometries = structuredClone(value); }), warnings: [] } as unknown as LocalDraftStore;
@@ -500,6 +501,7 @@ describe('durable window shutdown and independent input', () => {
       h.request(note.id, 'close'); await vi.waitFor(() => expect(h.manager.windows.size).toBe(0));
       expect(h.values.get(note.id)?.note.caption).toBe('独立标题'); expect(h.api.blocks.size).toBe(0);
       await h.manager.reopen(h.values.get(note.id)!.note); h.request(note.id, 'ready');
+      expect(h.drafts.read).toHaveBeenCalledExactlyOnceWith(note.id); expect(h.drafts.list).not.toHaveBeenCalled();
       await vi.waitFor(() => expect(h.messages.some(response => response.content?.caption === '独立标题')).toBe(true));
     } finally { await h.cleanup(); }
   });

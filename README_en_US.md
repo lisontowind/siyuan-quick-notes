@@ -4,49 +4,13 @@
 
 # Quick Notes
 
-Current version [0.1.34](docs/releases/0.1.34.md)
+Current version [0.1.35](docs/releases/0.1.35.md)
 
 Capture an idea without switching back to a document in SiYuan. Press **Ctrl + Alt + N** (**Option + Command + N** on macOS) to open a small floating note for ideas, tasks, or temporary excerpts. New notes autosave in device-specific plugin drafts. After you manually save a note to SiYuan, later edits sync automatically. Enable **Save to SiYuan by default** in settings to automate the first save too.
 
 Requires **SiYuan desktop 3.8.6 or later on Windows, macOS, or Linux**, with SiYuan running. See the [testing record (Chinese)](docs/testing.md) for the status of native macOS/Linux verification.
 
 **Interface language:** floating notes and the independent recent-notes window, including its embedded settings, follow SiYuan's Chinese or English interface language. Reload the plugin after changing SiYuan's language. The tray menu and fallback panels currently use Chinese; this guide includes their Chinese labels. The operation guides show the real English note and list interfaces.
-
-## What’s new in 0.1.33
-
-- **Shorter footer hint:** empty notes show “Autosaves in plugin”. Both language hints fit on one line at 300px and 320px widths.
-- **Load current UI assets after updates:** note and list script/style URLs change with their contents to avoid reusing stale cached files.
-- **Restore rounded tray icons:** regenerated the 16px, 32px and 48px tray assets from the transparent source to remove green pixels outside the rounded tile.
-
-Restart SiYuan once after updating to reload existing windows and the tray. See the [0.1.33 release notes](docs/releases/0.1.33.md).
-
-## What’s new in 0.1.30
-
-- **Responsive window controls:** close, minimize and pin the list or cancel organization while a settings preview or save is slow.
-- **Less work during batch organization:** revalidate each target without repeatedly reading every draft body; changed drafts remain protected.
-- **Lighter list refreshes:** share in-flight reads between the list and statistics, and limit background statistics refreshes to once every two seconds.
-- **Reliable failed-write cleanup:** remove temporary files from failed writes while keeping confirmed files intact. Added pinned browser-test dependencies and isolated UI checks in CI.
-
-See the [0.1.30 release notes](docs/releases/0.1.30.md).
-
-## What’s new in 0.1.29
-
-- **Save to SiYuan by default:** enable it under Saving and history to automatically save nonempty notes. Plugin drafts remain the default, and failed saves retain local content.
-- **Faster list reopening and refresh:** reuse the list window and load note content independently of organization statistics, preserving search, scroll and settings input.
-- **Stable settings saves:** keep previews, focus and scroll position while saving without rebuilding the form.
-- **Full-page foreign drafts:** preview and copy other devices’ drafts inside the list window, with Back and Escape navigation.
-
-See the [0.1.29 release notes](docs/releases/0.1.29.md). The illustrations below show 0.1.28; the written instructions describe current behavior.
-
-## What’s new in 0.1.28
-
-- **Plugin drafts first:** save locally as you write; manually save to SiYuan once to enable later autosync.
-- **Live Markdown and formatting:** source toggle, H1–H6, tasks, and a toolbar you can reorder.
-- **Independent note list and settings:** search, pin, recover drafts, save to SiYuan, or open existing content from the list.
-- **Custom titles and callouts:** click the pencil to edit a title; choose five callout types with light and dark palettes. New note and SiYuan actions are at the bottom right.
-- **Draft sharing and organization:** read-only foreign drafts with independent copies, archive and clear actions, capacity reminders, and recovery choices for deleted originals.
-
-See the [0.1.28 release notes](docs/releases/0.1.28.md) for changes and verification scope. All six operation guides below show this version’s actual interface with sample data.
 
 ## Features
 
@@ -98,7 +62,7 @@ Use the **Settings gear** in the note list's upper-right corner to open embedded
 - **Identify a window:** the upper left shows its SiYuan document title and provides a drag area. Click the pencil beside the title to set a custom callout title. Tray entries and recent records prefer that title, then the first nonempty body line. The shortcut can be configured to wake the most recent window; the plus button always creates a new note.
 - **Keep it nearby:** click the pin button to keep the window on top. Drag the toolbar's blank area to move it, or drag an edge to resize it.
 - **Save or return to SiYuan:** the arrow button offers **Save to SiYuan** before the first confirmed save, then **Open in SiYuan**. Each list row has the same action above Delete.
-- **Resume an older note:** open **Note list (速记列表)**, search by first-line summary, save location, or time, and click a record to continue editing.
+- **Resume an older note.** Open **Note list (速记列表)**, search the full history by title or first-line summary, and click a result to continue editing.
 - **Use the tray:** Windows has a green note icon; macOS uses a monochrome menu-bar icon. Left-click creates a note by default; **Tray left-click action (托盘左键行为)** can switch it to opening the independent recent list. The change applies after saving and is independent of the global shortcut. Right-click opens the menu. Linux uses the desktop environment's tray menu. **Close tray icon (关闭托盘图标)** saves that preference; re-enable it in the plugin's settings from SiYuan's top bar.
 
 ### Markdown live rendering
@@ -144,7 +108,7 @@ The body is temporarily read-only during upload. Closing or reloading normally a
 
 *The current independent note list with sample records and times.*
 
-Open **Note list (速记列表)** from a note's More menu, SiYuan's top bar, or the tray menu. This is an independent window: repeated opening focuses the existing list, it does not count toward the note limit, and opening a record keeps the list open. Open notes, local drafts and history are merged by note ID and sorted by latest update, with draft and open badges. Search by first-line summary, location, or time; refresh preserves the query and scroll position.
+Open **Note list (速记列表)** from a note's More menu, SiYuan's top bar, or the tray menu. Reopening focuses the same window, and opening a note keeps the list available. Open notes, local drafts and recent records are merged by note ID and sorted by latest update. Search by title or first-line summary to find notes beyond the display limit. Recent records also match save location and time. Refresh preserves the query and scroll position.
 
 Opening a record first focuses an existing editor, otherwise restores a local draft, otherwise loads the latest body from SiYuan. The list defaults to 400×560 and unpinned, and can be pinned or minimized independently. The existing remember-position setting controls its separate `recent-window.json` state in the device draft directory. The list does not reopen automatically on restart. If native windows are unavailable, the main-window recovery dialog remains available.
 
@@ -171,7 +135,7 @@ The default reminder threshold is **100 notes**, with at most one brief reminder
 ![Organization: review the full collection, choose archive or clear, and confirm how unsaved content is handled.](https://cdn.jsdelivr.net/gh/lisontowind/siyuan-quick-notes@5b694913c9b46b4f5032035c49879cf2c0c39048/docs/images/en/05-cleanup.png)
 
 - **Archive and remove from plugin** saves pending content to SiYuan using the existing destination, or verifies that an already-saved original can still be read without overwriting newer SiYuan edits. Each successful note is removed from every device’s list; local drafts, body copies and window recovery records are cleared. Find archived content in SiYuan afterward; plugin-copy recovery is no longer available for it.
-- **Clear from plugin** skips saving. Notes with unsaved content are unchecked by default. Selecting them explicitly displays the number of local unsaved notes that will be permanently discarded before confirmation. SiYuan documents and images are kept.
+- **Clear from plugin** skips saving. Notes with unsaved content are unchecked by default. The confirmation shows how many notes will move to the local draft trash. SiYuan documents and images are kept.
 
 Progress includes success, failure and skipped counts. Retry failed notes or stop subsequent work while keeping completed results. Failures, conflicts, missing originals and changed content are retained. Interrupted cleanup resumes on restart only for approved, unchanged content. Other devices keep unsubmitted local edits for recovery; clean local copies are removed after the removal state syncs. Returning offline devices cannot restore removed list entries.
 
@@ -207,7 +171,9 @@ The recent list displays **50 saved notes** by default, configurable from **1 to
 
 By default, up to **10 notes** can be open at once. Set **Maximum open notes (最多同时打开的便签)** from **1 to 50** in settings. Creating a note, saving a copy, and restoring windows all respect this limit. At the limit, close one note before opening another; the shortcut wakes the most recent window. Lowering the limit keeps already open notes. Upgrades retain a previously saved limit.
 
-Deleting from the list opens confirmation inside that panel. Confirmation clears the local draft, recent record and window recovery record, closes the local note, and syncs a removal marker to other devices' lists. **The SiYuan document and all its content remain.** No SiYuan deletion API is called. Unsaved local content is deleted and cannot be undone through the plugin. Other devices keep unsaved content for recovery or saving as a new note. If local cleanup fails, the window is kept for retry; an already written shared removal marker remains effective. Deleting from a note's own More menu continues to use SiYuan's confirmation dialog.
+Deleting from the list opens confirmation inside that panel. Confirmation clears the local draft, recent record and window recovery record, closes the local note, and syncs a removal marker to other devices' lists. **The SiYuan document and all its content remain.** Other devices keep unsaved content for recovery or saving as a new note. Deleting from a note's own More menu continues to use SiYuan's confirmation dialog.
+
+Unsaved local drafts are kept for **7 days** after deletion or batch clearing. Open **Note list → More → Local draft trash** and choose **Restore as new note**. The new draft appears in the note list with its original body, title and callout type. The original note's shared deletion marker remains effective. The trash lives in the local user directory outside SiYuan workspace sync.
 
 When automatic window restoration is enabled, the next plugin load restores previously open notes, including drafts not yet saved to SiYuan. The open-window note index is device-scoped and independent of the recent-list limit. Saved-note recovery reads the latest body from SiYuan; draft recovery keeps this device's unsubmitted content. An old window already removed from the recent list, with no recovery draft, cannot be recovered from older window-size records alone.
 
@@ -240,3 +206,9 @@ The top-bar entry remains available if the tray is unavailable. If a native floa
 Editing a saved note may rebuild its internal child blocks. If you need stable long-term references to a child block, edit it in SiYuan. Watch for conflict notices when editing the same note from multiple devices.
 
 For verified native behaviors and pending checks, see the [testing record (Chinese)](docs/testing.md). Build details are in the [development documentation (Chinese)](docs/development.md).
+
+## Recent updates
+
+**0.1.35** adds a seven-day local draft trash and title and summary search across the full history. Single-note actions look up drafts by ID, and damaged shared records are handled individually.
+
+Restart SiYuan after updating. [Release notes](docs/releases/0.1.35.md) · [Earlier releases](https://github.com/lisontowind/siyuan-quick-notes/releases)

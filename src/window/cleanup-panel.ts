@@ -37,7 +37,7 @@ export class CleanupPanel {
     }
     this.mode.onchange = () => { this.defaults(); this.render(); };
     const help = document.createElement('p'); help.className = 'cleanup-help';
-    help.textContent = tr('归档先确认最新内容已保存到思源，再移出所有设备的列表。清除会直接丢弃选中的本机内容。思源文档和图片保留。');
+    help.textContent = tr('归档先确认最新内容已保存到思源，再移出所有设备的列表。清除的未保存本机草稿在回收站保留 7 天。思源文档和图片保留。');
     const controls = document.createElement('div'); controls.className = 'cleanup-controls'; controls.append(this.mode);
     this.button(controls, '选择符合条件的便签', () => { this.defaults(); this.render(); });
     this.button(controls, '取消选择', () => { this.selected.clear(); this.render(); });
@@ -101,7 +101,7 @@ export class CleanupPanel {
     const items = this.selectedItems(); if (!items.length) return;
     const unsaved = items.filter(item => item.unsaved).length;
     this.confirmText.textContent = `${this.tr(this.mode.value === 'archive' ? '归档并移出插件' : '直接从插件清除')}：${items.length}\n`
-      + (this.mode.value === 'clear' ? `${this.tr('将永久丢弃本机未保存内容的条数')}：${unsaved}\n` : '')
+      + (this.mode.value === 'clear' ? `${this.tr('将移入本机草稿回收站的条数')}：${unsaved}\n` : '')
       + this.tr('思源文档和图片保留；操作完成后不能通过插件撤销。');
     this.confirmation.showModal(); this.confirmCancel.focus();
   }

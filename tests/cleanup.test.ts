@@ -4,6 +4,7 @@ import * as path from 'node:path';
 import { tmpdir } from 'node:os';
 import { CleanupService, dayMs, type CleanupSelection } from '../src/services/cleanup';
 import { LocalDraftStore } from '../src/platform/drafts';
+import { DraftTrash } from '../src/platform/draft-trash';
 import { SharedNoteStore } from '../src/platform/shared-notes';
 import { NoteRepository } from '../src/services/repository';
 import { createNote, noteReference } from '../src/core/identity';
@@ -18,12 +19,13 @@ async function setup() {
   const directory = await fs.mkdtemp(path.join(tmpdir(), 'sqn-cleanup-')); directories.push(directory);
   const api = new FakeKernel(), settings = { ...defaults, notebook: api.notebook, cleanupThreshold: 1 };
   const store = new LocalDraftStore(fs, path, path.join(directory, 'drafts'));
-  const shared = new SharedNoteStore(fs, path, path.join(directory, 'shared'), crypto.randomUUID());
+  const device = crypto.randomUUID(), shared = new SharedNoteStore(fs, path, path.join(directory, 'shared'), device);
+  const trash = new DraftTrash(fs, path, path.join(directory, 'trash'), device, store, shared);
   const repo = new NoteRepository(api, () => settings), active: NoteRecord[] = [], busy = new Set<string>();
   let stopped = false;
   const host = { active: () => active, busy: (id: string) => busy.has(id), stopped: () => stopped,
     removed: vi.fn(), forget: vi.fn().mockResolvedValue(undefined), changed: vi.fn() };
-  const service = new CleanupService(store, shared, repo, () => settings, host);
+  const service = new CleanupService(store, shared, repo, () => settings, host, trash);
   const make = (text = 'local text', time = Date.now() - 31 * dayMs) => ({ ...createNote(time), text, revision: 1 });
   const saved = async (text = 'saved text') => {
     const note: NoteRecord = make(text); await repo.save(note, async () => {}); note.siyuanSaved = true; note.savedRevision = note.revision;
@@ -34,7 +36,7 @@ async function setup() {
     await vi.waitFor(() => expect(service.currentProgress()?.running).toBe(false), { timeout: 10000, interval: 10 });
     return service.currentProgress()!;
   };
-  return { directory, api, settings, store, shared, repo, active, busy, host, service, make, saved, run, stop: () => { stopped = true; } };
+  return { directory, api, settings, store, shared, repo, active, busy, host, service, trash, make, saved, run, stop: () => { stopped = true; } };
 }
 
 describe('complete note inventory and reminders', () => {
@@ -81,6 +83,15 @@ describe('complete note inventory and reminders', () => {
 });
 
 describe('safe batch archive and clear', () => {
+  it('keeps only locally cleared unsaved notes recoverable in the trash', async () => {
+    const h = await setup(), cleared = h.make('clear this draft'), archived = h.make('archive this draft');
+    await h.store.write({ note: cleared }); await h.store.write({ note: archived });
+    const selection = (await h.service.snapshot()).items.find(item => item.id === cleared.id)!;
+    expect(await h.run('clear', [selection], true)).toMatchObject({ succeeded: 1, failures: [] });
+    expect(await h.run('archive')).toMatchObject({ succeeded: 1, failures: [] });
+    expect((await h.trash.list()).map(item => item.sourceId)).toEqual([cleared.id]);
+    expect(await h.shared.isDeleted(cleared.id)).toBe(true);
+  });
   it('revalidates only selected records during a batch instead of rereading every body', async () => {
     const h = await setup(), count = 8;
     for (let i = 0; i < count; i++) {

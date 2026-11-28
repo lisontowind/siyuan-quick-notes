@@ -4,10 +4,12 @@ import '../styles/note-colors.css';
 import { validCalloutType } from '../core/callout';
 import { localizeWindow, resolveLocale, t } from '../core/i18n';
 import type { RecentAction, RecentItem, RecentPage, RecentRequest, RecentResponse } from '../core/recent';
+import { matchesNoteText } from '../core/recent';
 import { WindowSettingsPanel } from './settings-panel';
 import { windowIcons } from './icons';
 import { CleanupPanel } from './cleanup-panel';
 import { DraftVersionsPanel } from './draft-versions';
+import { DraftTrashPanel } from './draft-trash';
 import '../styles/cleanup.css';
 
 const params = new URLSearchParams(location.search), session = params.get('session') || '', channelName = params.get('channel') || '';
@@ -20,6 +22,7 @@ const search = document.getElementById('search') as HTMLInputElement, results = 
 const footer = document.getElementById('recent-footer')!, organize = document.getElementById('organize') as HTMLButtonElement,
   snooze = document.getElementById('cleanup-snooze') as HTMLButtonElement,
   otherDevices = document.getElementById('other-devices') as HTMLButtonElement,
+  trash = document.getElementById('draft-trash') as HTMLButtonElement,
   more = document.getElementById('more') as HTMLButtonElement, menu = document.getElementById('actions')!;
 let items: RecentItem[] = [], connected = false, lastHeard = Date.now(), stopped = false;
 let errorText = '';
@@ -27,7 +30,7 @@ const pending = new Map<string, ReturnType<typeof setTimeout>>();
 const deleteDialog = document.createElement('dialog'); deleteDialog.className = 'delete-confirm';
 const deleteTitle = document.createElement('h2'); deleteTitle.id = 'delete-title'; deleteTitle.textContent = t('从插件删除这条速记？');
 const deleteSummary = document.createElement('p'), deleteHelp = document.createElement('p');
-deleteHelp.textContent = t('将清理插件中的草稿、最近记录和窗口记录，并同步移除其他设备的列表记录。已保存到思源的正文保留。尚未保存的本机内容将被删除，此操作不可通过插件撤销。');
+deleteHelp.textContent = t('将同步移除各设备的列表记录。已保存到思源的正文保留，未保存的本机草稿可从回收站恢复为新便签，保留 7 天。');
 const deleteCancel = document.createElement('button'), deleteConfirm = document.createElement('button');
 deleteCancel.textContent = t('取消'); deleteCancel.autofocus = true; deleteConfirm.textContent = t('删除'); deleteConfirm.className = 'danger';
 const deleteActions = document.createElement('div'); deleteActions.className = 'confirm-actions'; deleteActions.append(deleteCancel, deleteConfirm);
@@ -60,6 +63,15 @@ const versionsView = new DraftVersionsPanel(document.getElementById('drafts-pane
   choose: async (id, version, token, copy) => { await cleanupRequest('choose-draft-version', { id, version, token, copy }); },
 }, t, () => showPage('notes', true));
 versionsView.setConnected(false);
+const trashPanel = new DraftTrashPanel(document.getElementById('trash-panel')!, {
+  list: async () => {
+    const value = await cleanupRequest('trash');
+    if (!value.trash) throw new Error(t('回收站读取失败'));
+    return value.trash;
+  },
+  restore: async (sourceId, id) => { await cleanupRequest('restore-trash', { id: sourceId, version: id }); },
+});
+trashPanel.setConnected(false);
 function closeMenu(restoreFocus = false): void {
   menu.hidden = true; more.setAttribute('aria-expanded', 'false');
   if (restoreFocus) more.focus();
@@ -92,13 +104,14 @@ document.addEventListener('pointerdown', dismissOutside, true);
 document.addEventListener('focusin', dismissOutside);
 document.addEventListener('keydown', event => {
   if (menu.hidden) {
-    if (event.key === 'Escape' && currentPage === 'drafts') { event.preventDefault(); showPage('notes', true); }
+    if (event.key === 'Escape' && (currentPage === 'drafts' || currentPage === 'trash')) { event.preventDefault(); showPage('notes', true); }
     return;
   }
   if (event.key === 'Escape') { event.preventDefault(); closeMenu(true); }
   else if (event.key === 'Tab') closeMenu(true);
 });
 otherDevices.addEventListener('click', () => showDrafts());
+trash.addEventListener('click', () => showPage('trash'));
 organize.addEventListener('click', () => { closeMenu(true); showPage('cleanup'); });
 snooze.addEventListener('click', () => {
   snooze.disabled = true;
@@ -123,12 +136,12 @@ function showPage(page: RecentPage, notify = false): void {
   const previousPage = currentPage;
   if (currentPage === 'notes') listScroll = results.scrollTop;
   currentPage = page;
-  for (const name of ['notes', 'settings', 'cleanup', 'drafts'] as const) {
+  for (const name of ['notes', 'settings', 'cleanup', 'drafts', 'trash'] as const) {
     document.getElementById(`${name}-panel`)!.hidden = name !== page;
   }
   document.getElementById('back')!.hidden = page === 'notes';
   document.getElementById('settings')!.setAttribute('aria-pressed', String(page === 'settings'));
-  const title = t({ notes: '速记列表', settings: '设置', cleanup: '整理便签', drafts: draftId ? '恢复本机草稿' : '其他设备草稿' }[page]);
+  const title = t({ notes: '速记列表', settings: '设置', cleanup: '整理便签', drafts: draftId ? '恢复本机草稿' : '其他设备草稿', trash: '本机草稿回收站' }[page]);
   document.getElementById('title-display')!.textContent = title;
   if (page === 'drafts') document.getElementById('drafts-panel')!.setAttribute('aria-label', title);
   status.hidden = page !== 'notes';
@@ -137,7 +150,8 @@ function showPage(page: RecentPage, notify = false): void {
   if (page === 'settings') settingsPanel.open(); else if (notify && page === 'notes') request('notes');
   if (page === 'cleanup') cleanupPanel.open(); else cleanupPanel.close();
   if (page === 'drafts') void versionsView.show(draftId); else versionsView.close();
-  if (page === 'notes' && previousPage === 'drafts') more.focus({ preventScroll: true });
+  if (page === 'trash') trashPanel.open(); else trashPanel.close();
+  if (page === 'notes' && (previousPage === 'drafts' || previousPage === 'trash')) more.focus({ preventScroll: true });
 }
 document.getElementById('settings')!.addEventListener('click', () => { if (currentPage !== 'settings') showPage('settings', true); });
 document.getElementById('back')!.addEventListener('click', () => showPage('notes', true));
@@ -160,9 +174,11 @@ function render(): void {
   const focusedId = focus?.dataset.id, focusedAction = focus?.dataset.action;
   const query = search.value.trim().toLocaleLowerCase(), fragment = document.createDocumentFragment();
   for (const item of items) {
+    const matchesText = query ? matchesNoteText(query, item.title, item.summary, item.bodySummary) : false;
+    if (item.older && !matchesText) continue;
     const updated = new Date(item.updatedAt), fullDate = updated.toLocaleString(document.documentElement.lang);
     const date = updated.toLocaleString(document.documentElement.lang, { dateStyle: 'short', timeStyle: 'short' });
-    if (!`${item.title ?? item.summary} ${item.bodySummary ?? ''} ${item.path} ${date} ${fullDate}`.toLocaleLowerCase().includes(query)) continue;
+    if (query && !matchesText && !`${item.title ?? item.summary} ${item.bodySummary ?? ''} ${item.path} ${date} ${fullDate}`.toLocaleLowerCase().includes(query)) continue;
     const row = document.createElement('div'); row.className = 'recent-row qn-note-color'; row.dataset.noteKind = validCalloutType(item.calloutType) ? item.calloutType : 'NOTE';
     const open = document.createElement('button'); open.className = 'recent-item'; open.dataset.id = item.id; open.dataset.action = 'open';
     const title = item.title === undefined ? item.summary : item.title || t('未命名便签');
@@ -171,7 +187,7 @@ function render(): void {
     preview.textContent = item.bodySummary === undefined ? t('正文摘要待更新') : item.bodySummary || t('暂无正文');
     preview.title = preview.textContent;
     const badges = document.createElement('span'); badges.className = 'recent-badges';
-    badges.textContent = [item.removed ? t('已移除 · 草稿恢复') : !item.siyuanSaved ? t('已保存到插件') : item.draft ? t('草稿') : t('已保存到思源'),
+    badges.textContent = [item.blocked ? t('共享删除记录损坏') : item.removed ? t('已移除 · 草稿恢复') : !item.siyuanSaved ? t('已保存到插件') : item.draft ? t('草稿') : t('已保存到思源'),
       (item.versions ?? 0) > 1 ? `${t('多个版本')} (${item.versions})` : '', item.open ? t('已打开') : ''].filter(Boolean).join(' · ');
     badges.title = badges.textContent;
     const time = document.createElement('time'); time.className = 'recent-time'; time.dateTime = updated.toISOString(); time.textContent = date; time.title = fullDate;
@@ -188,8 +204,9 @@ function render(): void {
     const siyuan = document.createElement('button'); siyuan.className = 'recent-siyuan'; siyuan.dataset.id = item.id; siyuan.dataset.action = 'siyuan';
     siyuan.textContent = t(item.siyuanSaved ? '在思源中打开' : '保存到思源中'); siyuan.title = siyuan.textContent;
     siyuan.setAttribute('aria-label', `${siyuan.textContent} ${item.summary}`); siyuan.onclick = () => { request('siyuan', item.id); };
-    open.disabled = remove.disabled = !connected || pending.size > 0;
-    siyuan.disabled = open.disabled || !!item.removed;
+    open.disabled = !connected || pending.size > 0;
+    remove.disabled = open.disabled || !!item.blocked;
+    siyuan.disabled = remove.disabled || !!item.removed;
     const actions = document.createElement('div'); actions.className = 'recent-row-actions'; actions.append(siyuan, remove);
     row.append(open, actions); fragment.append(row);
   }
@@ -207,7 +224,8 @@ channel.onmessage = event => {
   settingsPanel.setConnected(true);
   cleanupPanel.setConnected(true);
   versionsView.setConnected(true);
-  more.disabled = otherDevices.disabled = organize.disabled = snooze.disabled = false;
+  trashPanel.setConnected(true);
+  more.disabled = otherDevices.disabled = organize.disabled = trash.disabled = snooze.disabled = false;
   if (value.settingsChanged) settingsPanel.externalChange();
   const settingsRequest = value.requestId ? settingsRequests.get(value.requestId) : undefined;
   if (settingsRequest) {
@@ -230,6 +248,7 @@ channel.onmessage = event => {
   if (value.page) showPage(value.page);
   else if (!wasConnected && currentPage === 'settings') settingsPanel.open();
   else if (!wasConnected && currentPage === 'drafts') void versionsView.show(draftId);
+  else if (!wasConnected && currentPage === 'trash') trashPanel.open();
 };
 for (const action of ['new', 'pin', 'minimize', 'close', 'refresh'] as const) document.getElementById(action)!.addEventListener('click', () => {
   if (action === 'close' && !connected) { window.close(); return; }
@@ -238,9 +257,10 @@ for (const action of ['new', 'pin', 'minimize', 'close', 'refresh'] as const) do
 search.addEventListener('input', render);
 window.addEventListener('focus', () => request('refresh'));
 const timer = setInterval(() => {
-  if (Date.now() - lastHeard > 6000) { connected = false; closeMenu(); more.disabled = otherDevices.disabled = organize.disabled = snooze.disabled = true; if (deleteDialog.open) closeDelete(); settingsPanel.setConnected(false); cleanupPanel.setConnected(false); versionsView.setConnected(false); cancelSettingsRequests(); status.textContent = t('与插件失去连接，请重新打开列表。'); render(); }
+  if (Date.now() - lastHeard > 6000) { connected = false; closeMenu(); more.disabled = otherDevices.disabled = organize.disabled = trash.disabled = snooze.disabled = true; if (deleteDialog.open) closeDelete(); settingsPanel.setConnected(false); cleanupPanel.setConnected(false); versionsView.setConnected(false); trashPanel.setConnected(false); cancelSettingsRequests(); status.textContent = t('与插件失去连接，请重新打开列表。'); render(); }
   request(connected ? 'heartbeat' : 'ready');
 }, 1500);
-window.addEventListener('beforeunload', () => { stopped = true; cleanupPanel.dispose(); versionsView.dispose(); clearInterval(timer); for (const timeout of pending.values()) clearTimeout(timeout); cancelSettingsRequests(); channel.close(); });
-showPage(params.get('page') === 'settings' ? 'settings' : params.get('page') === 'cleanup' ? 'cleanup' : params.get('page') === 'drafts' ? 'drafts' : 'notes');
+window.addEventListener('beforeunload', () => { stopped = true; cleanupPanel.dispose(); versionsView.dispose(); trashPanel.close(); clearInterval(timer); for (const timeout of pending.values()) clearTimeout(timeout); cancelSettingsRequests(); channel.close(); });
+const initialPage = params.get('page');
+showPage(initialPage === 'settings' || initialPage === 'cleanup' || initialPage === 'drafts' || initialPage === 'trash' ? initialPage : 'notes');
 request('ready');

@@ -7,6 +7,7 @@ import { message } from '../services/autosave';
 import { SerialQueue } from './serial';
 import type { CleanupSnapshot, CleanupSelection, CleanupProgress } from '../services/cleanup';
 import type { DraftVersionsData } from './recent';
+import type { TrashItem } from '../platform/draft-trash';
 
 export interface RecentActions {
   items(): Promise<RecentItem[]>;
@@ -24,6 +25,8 @@ export interface RecentActions {
   cleanupSnooze?(): Promise<void>;
   versions?(id?: string): Promise<DraftVersionsData>;
   chooseVersion?(id: string | undefined, version: string, token: string, copy: boolean): Promise<void>;
+  trash?(): Promise<TrashItem[]>;
+  restoreTrash?(sourceId: string, id: string): Promise<void>;
 }
 export class RecentWindowController {
   readonly session = crypto.randomUUID();
@@ -179,6 +182,8 @@ export class RecentWindowController {
       case 'notes': this.page = 'notes'; refresh(); break;
       case 'draft-versions': this.page = 'drafts'; send({ requestId: request.requestId, draftVersions: await this.actions.versions?.(request.id!) }); return;
       case 'choose-draft-version': await this.actions.chooseVersion?.(request.id!, request.version!, request.token!, request.copy!); refresh(); break;
+      case 'trash': this.page = 'trash'; send({ requestId: request.requestId, trash: await this.actions.trash?.() }); return;
+      case 'restore-trash': await this.actions.restoreTrash?.(request.id!, request.version!); refresh(); break;
       case 'cleanup': this.page = 'cleanup'; send({ requestId: request.requestId, cleanup: await this.actions.cleanup?.() }); return;
       case 'cleanup-start': send({ requestId: request.requestId, cleanupProgress: this.actions.cleanupStart?.(request.mode!, request.selections!, request.discard!) }); refresh(); return;
       case 'cleanup-cancel': this.actions.cleanupCancel?.(); refresh(); break;

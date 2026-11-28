@@ -101,20 +101,25 @@ export class AutoSaveService {
   async restoreToSiYuan(): Promise<boolean> {
     return this.save(true, true);
   }
-  async assertSource(): Promise<void> { await this.repo.assertSource(this.note); }
+  async assertSource(): Promise<void> {
+    await this.drafts.assertWritable?.(this.note);
+    await this.repo.assertSource(this.note);
+  }
   private async save(toSiYuan: boolean, restore = false): Promise<boolean> {
     this.pauseTimer();
     return this.saves.run(this.note.id, async () => {
       if (this.phase === 'conflict' && !restore || this.disposed || this.deleting || this.removed) return false;
       const linked = isSavedToSiYuan(this.note);
       if (!linked && !toSiYuan && (!this.autoSaveToSiYuan() || !this.hasContent())) return this.persist();
-      if (!restore && linked && this.note.revision <= this.note.savedRevision && (!toSiYuan || this.note.storage === 'callout')) { await this.removeDraft(); return true; }
       if (!linked && !this.note.text.trim() && !this.note.caption?.trim()) {
         this.error = '速记内容为空，请输入内容后保存到思源'; this.phase = 'error'; this.notify(); return false;
       }
-      const snapshot = structuredClone(this.note);
-      this.phase = 'saving'; this.error = undefined; this.notify();
       try {
+        if (this.drafts.assertWritable) await this.drafts.assertWritable(this.note);
+        if (this.disposed || this.removed) return false;
+        if (!restore && linked && this.note.revision <= this.note.savedRevision && (!toSiYuan || this.note.storage === 'callout')) { await this.removeDraft(); return true; }
+        const snapshot = structuredClone(this.note);
+        this.phase = 'saving'; this.error = undefined; this.notify();
         const write = restore ? this.repo.restore.bind(this.repo) : this.repo.save.bind(this.repo);
         await write(snapshot, async () => {
           if (this.removed) throw new ConflictError('这条速记已从插件移除，当前内容已保留，可复制或另存为新速记。');
@@ -185,8 +190,10 @@ export class AutoSaveService {
       await this.writePump;
       if (this.disposed) return;
       const original = this.note;
+      await this.drafts.assertWritable?.(original);
       const reloaded = await this.repo.reload(original);
       if (this.disposed) return;
+      await this.drafts.assertWritable?.(original);
       if (this.note.revision !== original.revision) throw new ConflictError('重新载入期间有新输入，请重试');
       await this.drafts.backup?.({ note: structuredClone(reloaded), geometry: this.geometry() });
       this.backedUpRevision = reloaded.revision;

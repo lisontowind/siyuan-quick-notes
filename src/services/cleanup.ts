@@ -2,6 +2,7 @@ import type { Draft, NoteRecord, NoteReference, Settings } from '../types';
 import type { HistoryRecord } from '../core/windows';
 import { isSavedToSiYuan, noteLabel } from '../core/identity';
 import type { LocalDraftStore } from '../platform/drafts';
+import type { DraftTrash } from '../platform/draft-trash';
 import type { SharedNoteStore, SharedNotes } from '../platform/shared-notes';
 import type { NoteRepository } from './repository';
 import { AutoSaveService, message } from './autosave';
@@ -40,7 +41,7 @@ export class CleanupService {
   private cancelRequested = false;
   private maintenance = new SerialQueue();
   constructor(private store: LocalDraftStore, private shared: SharedNoteStore, private repo: NoteRepository,
-    private settings: () => Settings, private host: CleanupHost) {}
+    private settings: () => Settings, private host: CleanupHost, private trash?: DraftTrash) {}
 
   private async entries(id?: string, inputs?: CleanupInputs): Promise<Entry[]> {
     const registry = inputs?.registry ?? await this.shared.load(id);
@@ -66,7 +67,8 @@ export class CleanupService {
       signature: JSON.stringify([value.ref, value.local?.note, value.local?.variants, value.backup?.note, value.active, registry.deleted.has(value.ref.id)]) }));
   }
   async snapshot(now = Date.now(), inputs?: CleanupInputs): Promise<CleanupSnapshot> {
-    const entries = await this.entries(undefined, inputs), ids = new Set(entries.map(entry => entry.ref.id));
+    const inventory = inputs ?? { registry: await this.shared.load(), drafts: await this.store.list() };
+    const entries = await this.entries(undefined, inventory), ids = new Set(entries.map(entry => entry.ref.id));
     for (const id of this.previews.keys()) if (!ids.has(id)) this.previews.delete(id);
     const items = entries.map(entry => {
       let preview = this.previews.get(entry.ref.id);
@@ -75,7 +77,8 @@ export class CleanupService {
       }
       const body = entry.active ?? entry.local?.note ?? entry.backup?.note;
       const unsaved = !!entry.local?.variants?.some(value => dirty(value.note)) || (body ? dirty(body) : !isSavedToSiYuan(entry.ref));
-      const open = !!entry.active, busy = this.locks.has(entry.ref.id) || this.host.busy(entry.ref.id);
+      const open = !!entry.active, busy = this.locks.has(entry.ref.id) || this.host.busy(entry.ref.id)
+        || !!inventory.registry.damage?.deletions.has(entry.ref.id);
       const updatedAt = Math.max(entry.ref.updatedAt, body?.updatedAt ?? 0);
       const conflict = (entry.local?.variants?.length ?? 0) > 1;
       return { id: entry.ref.id, version: preview.version, summary: body ? noteLabel(body, 80) : entry.ref.caption || entry.ref.summary || entry.ref.docTitle || '速记',
@@ -142,13 +145,13 @@ export class CleanupService {
         if (this.host.stopped() || this.host.active().some(note => note.id === id)) { progress.skipped++; continue; }
         const latest = (await this.entries(id))[0];
         if (!latest || latest.signature !== entry.signature) { progress.skipped++; continue; }
-        await this.remove(latest);
+        await this.remove(latest, mode === 'clear');
         progress.succeeded++;
       } catch (error) { progress.failures.push({ id, error: message(error) }); }
       finally { this.locks.delete(id); progress.completed++; this.host.changed(); }
     }
   }
-  private async remove(entry: Entry): Promise<void> {
+  private async remove(entry: Entry, recycle: boolean): Promise<void> {
     await this.maintenance.run('cleanup', async () => {
       const journal = await this.journal();
       const physical = await this.store.read(entry.ref.id);
@@ -156,6 +159,7 @@ export class CleanupService {
       const pending: PendingCleanup = { id: entry.ref.id,
         draft: physical && approved.some(note => draftStamp(note!) === draftStamp(physical.note)) ? signature(physical.note) : undefined,
         backup: signature(entry.backup?.note) };
+      if (recycle && physical && pending.draft) await this.trash?.keep(physical);
       journal.push(pending); await this.store.writeMaintenance('cleanup', journal);
       const clock = mergeClocks(entry.local?.note.draftSync?.clock ?? {}, entry.backup?.note.draftSync?.clock ?? {},
         (await this.store.savedContext?.(entry.ref.id))?.clock ?? {}, ...(entry.local?.variants ?? []).map(value => value.note.draftSync?.clock ?? {}));
@@ -183,6 +187,7 @@ export class CleanupService {
       const registry = await this.shared.load(), journal = await this.journal();
       const remaining: PendingCleanup[] = [];
       for (const pending of journal) {
+        if (registry.damage?.deletions.has(pending.id)) { remaining.push(pending); continue; }
         if (!registry.deleted.has(pending.id)) continue;
         if (this.host.active().some(note => note.id === pending.id) || this.host.busy(pending.id) || this.locks.has(pending.id)) { remaining.push(pending); continue; }
         await this.finish(pending);
